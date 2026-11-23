@@ -40,7 +40,9 @@ def test_r0_matches_ols_and_reports_standard_errors() -> None:
     beta = np.array([1.5, -0.25])
     outcome = np.einsum("ntk,k->nt", covariates, beta) + rng.normal(size=(6, 5))
     panel = _panel_from_dense(outcome, covariates)
-    fit = iterative_least_squares(panel, n_factors=0, unit=False, time=False, tol=1e-10, max_iter=5)
+    fit = iterative_least_squares(
+        panel, n_factors=0, unit=False, time=False, intercept=False, tol=1e-10, max_iter=5
+    )
     estimate, *_ = np.linalg.lstsq(panel.X, panel.y, rcond=None)
     residual = panel.y - panel.X @ estimate
     sigma2 = float(residual @ residual) / (panel.n_obs - beta.size)
@@ -66,7 +68,9 @@ def test_r0_two_way_recovers_additive_effects() -> None:
     gamma = gamma - gamma.mean()
     outcome = covariates[:, :, 0] * beta[0] + alpha[:, None] + gamma[None, :] + 0.4
     panel = _panel_from_dense(outcome, covariates)
-    fit = iterative_least_squares(panel, n_factors=0, unit=True, time=True, tol=1e-12, max_iter=5)
+    fit = iterative_least_squares(
+        panel, n_factors=0, unit=True, time=True, intercept=True, tol=1e-12, max_iter=5
+    )
     np.testing.assert_allclose(fit.beta, beta, atol=1e-8)
     assert fit.unit_fe is not None and fit.time_fe is not None
     np.testing.assert_allclose(fit.unit_fe, alpha, atol=1e-8)
@@ -80,7 +84,9 @@ def test_factor_normalization_and_rank_one_fit() -> None:
     rng = np.random.default_rng(2)
     outcome = rng.normal(size=(8, 6))
     panel = _panel_from_dense(outcome)
-    fit = iterative_least_squares(panel, n_factors=1, unit=False, time=False, tol=1e-10, max_iter=5)
+    fit = iterative_least_squares(
+        panel, n_factors=1, unit=False, time=False, intercept=False, tol=1e-10, max_iter=5
+    )
     scale = fit.factors.T @ fit.factors / panel.n_times
     np.testing.assert_allclose(scale, np.eye(1), atol=1e-10)
     pivot = int(np.argmax(np.abs(fit.factors[:, 0])))
@@ -210,3 +216,45 @@ def test_unbalanced_additive_effects_recover_beta() -> None:
         if time:
             assert fit.time_fe is not None
             assert fit.time_fe.sum() == pytest.approx(0.0, abs=1e-8)
+
+
+def _noiseless_with_level(rng: np.random.Generator, level: float) -> tuple[np.ndarray, ...]:
+    n_units, n_times = 14, 11
+    loadings = rng.normal(size=(n_units, 1))
+    loadings -= loadings.mean(axis=0)
+    factors = rng.normal(size=(n_times, 1))
+    interactive = loadings @ factors.T
+    covariates = rng.normal(size=(n_units, n_times, 1)) + interactive[:, :, None]
+    outcome = level + 1.5 * covariates[:, :, 0] + interactive
+    return outcome, covariates
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_intercept_recovers_the_level(missing: bool) -> None:
+    rng = np.random.default_rng(6)
+    outcome, covariates = _noiseless_with_level(rng, level=2.5)
+    mask = np.ones(outcome.shape, dtype=bool)
+    if missing:
+        mask = rng.random(outcome.shape) > 0.2
+        mask[np.arange(outcome.shape[0]), rng.integers(0, outcome.shape[1], outcome.shape[0])] = (
+            True
+        )
+        mask[rng.integers(0, outcome.shape[0], outcome.shape[1]), np.arange(outcome.shape[1])] = (
+            True
+        )
+    panel = _masked_panel(outcome, covariates, mask)
+    fit = LinearIFE(n_factors=1, tol=1e-10, max_iter=500).fit(panel)
+    np.testing.assert_allclose(fit.params, [1.5], atol=1e-5)
+    assert fit.intercept == pytest.approx(2.5, abs=1e-5)
+    assert fit.unit_fe is None and fit.time_fe is None
+    assert "Intercept:       2.5000" in fit.summary()
+
+
+def test_intercept_off_reports_none() -> None:
+    rng = np.random.default_rng(7)
+    outcome, covariates = _noiseless_with_level(rng, level=0.0)
+    panel = _panel_from_dense(outcome, covariates)
+    fit = LinearIFE(n_factors=1, intercept=False, tol=1e-10).fit(panel)
+    np.testing.assert_allclose(fit.params, [1.5], atol=1e-6)
+    assert fit.intercept is None
+    assert "Intercept:       none" in fit.summary()

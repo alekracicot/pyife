@@ -20,10 +20,11 @@ T periods:       40
 Observations:    1803
 Factors (R):     2
 Balanced:        False
+Intercept:       -0.1844
 ------------------------------------------------------------
             coef    std err          z      P>|z|
-              x1     0.9823     0.0239    41.0636     0.0000
-              x2    -0.5120     0.0247   -20.6877     0.0000
+              x1     0.9823     0.0239    41.0502     0.0000
+              x2    -0.5120     0.0248   -20.6809     0.0000
 ============================================================
 ```
 
@@ -68,6 +69,7 @@ LinearIFE(
     n_factors=1,               # R; 0 gives pooled OLS or the FE within estimator
     *,
     method="ls",               # only "ls" is implemented
+    intercept=True,            # μ; unit or time effects already contain it
     additive_unit_fe=False,    # α_i
     additive_time_fe=False,    # γ_t
     max_iter=1000,
@@ -79,8 +81,9 @@ LinearIFE(
 - `summary()` prints the last fit.
 - `get_params()` and `set_params(**params)` work as in scikit-learn.
 
-There is no automatic intercept. With both additive flags off, center the
-data first. Method details are in [linear_ife.md](linear_ife.md).
+The intercept is a flag, not a column of ones in `X`: a constant regressor
+is not identified next to the factors. Method details are in
+[linear_ife.md](linear_ife.md).
 
 ## `IFEResults`
 
@@ -90,8 +93,9 @@ data first. Method details are in [linear_ife.md](linear_ife.md).
 | `cov_params` | `(K, K)` or None | Homoskedastic covariance of $\hat\beta$ |
 | `loadings` | `(N, R)` | $\hat\Lambda$ |
 | `factors` | `(T, R)` | $\hat F$, with $F'F/T = I$ |
+| `intercept` | float or None | $\hat\mu$ |
 | `unit_fe`, `time_fe` | `(N,)`, `(T,)` or None | Centered $\hat\alpha$, $\hat\gamma$ |
-| `fit_meta` | dict | `ssr`, `n_iter`, `converged`, `method`, and `intercept` when an additive effect was requested |
+| `fit_meta` | dict | `ssr`, `n_iter`, `converged`, `method` |
 | `param_names` | | Covariate names |
 | `summary()` | | Coefficient table |
 

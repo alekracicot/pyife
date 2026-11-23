@@ -38,7 +38,7 @@ class NonlinearIFE(IFEEstimator):
         Number of interactive factors ``R``.
     method
         Planned solver, ``"fe_mle"`` or ``"nnr_two_step"``.
-    additive_unit_fe, additive_time_fe, max_iter, tol, random_state
+    intercept, additive_unit_fe, additive_time_fe, max_iter, tol, random_state
         See :class:`~pyife.estimators.base.IFEEstimator`.
     nuclear_penalty
         Penalty for the nuclear-norm step.
@@ -50,6 +50,7 @@ class NonlinearIFE(IFEEstimator):
         n_factors: int = 1,
         *,
         method: NonlinearMethod = "nnr_two_step",
+        intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
         max_iter: int = 1000,
@@ -59,6 +60,7 @@ class NonlinearIFE(IFEEstimator):
     ) -> None:
         super().__init__(
             n_factors,
+            intercept=intercept,
             additive_unit_fe=additive_unit_fe,
             additive_time_fe=additive_time_fe,
             max_iter=max_iter,
@@ -105,6 +107,7 @@ class PoissonIFE(NonlinearIFE):
         n_factors: int = 1,
         *,
         method: NonlinearMethod = "nnr_two_step",
+        intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
         max_iter: int = 1000,
@@ -116,6 +119,7 @@ class PoissonIFE(NonlinearIFE):
             link="poisson",
             n_factors=n_factors,
             method=method,
+            intercept=intercept,
             additive_unit_fe=additive_unit_fe,
             additive_time_fe=additive_time_fe,
             max_iter=max_iter,

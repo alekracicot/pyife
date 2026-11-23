@@ -47,7 +47,7 @@ src/pyife/
   estimators/ls.py       least-squares solver
   estimators/nonlinear.py  NonlinearIFE, PoissonIFE (not implemented)
 tests/                   unit tests
-benchmarks/              Monte Carlo against the truth, OLS, and R
+benchmarks/              Monte Carlo against the truth and R
 docs/                    API, method notes, notation, papers
 ```
 

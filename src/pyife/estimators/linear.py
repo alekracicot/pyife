@@ -23,11 +23,12 @@ class LinearIFE(IFEEstimator):
 
     The model is::
 
-        Y_it = X_it' β + α_i + γ_t + λ_i' f_t + ε_it
+        Y_it = μ + X_it' β + α_i + γ_t + λ_i' f_t + ε_it
 
-    on the observed cells. ``α_i`` and ``γ_t`` are included only when the
-    matching flag is set. There is no automatic intercept: with both flags
-    off, center the data first or the factors absorb the level.
+    on the observed cells. Each additive term is included only when its flag
+    is set. The intercept is a flag, not a column of ones in ``X``: a constant
+    regressor is not identified next to the factors (Bai 2009, §4), so it is
+    removed by the within transform like the other additive effects.
 
     Parameters
     ----------
@@ -39,6 +40,8 @@ class LinearIFE(IFEEstimator):
         alternating iteration. Missing cells are filled with the current fit.
         ``"nuclear"`` and ``"two_step"`` are reserved for Moon & Weidner
         (2018).
+    intercept
+        Include a grand mean ``μ``. Unit or time effects already contain it.
     additive_unit_fe
         Include additive unit effects ``α_i``.
     additive_time_fe
@@ -63,6 +66,7 @@ class LinearIFE(IFEEstimator):
         n_factors: int = 1,
         *,
         method: LinearMethod = "ls",
+        intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
         max_iter: int = 1000,
@@ -72,6 +76,7 @@ class LinearIFE(IFEEstimator):
     ) -> None:
         super().__init__(
             n_factors,
+            intercept=intercept,
             additive_unit_fe=additive_unit_fe,
             additive_time_fe=additive_time_fe,
             max_iter=max_iter,
@@ -94,8 +99,8 @@ class LinearIFE(IFEEstimator):
         Returns
         -------
         IFEResults
-            ``fit_meta`` holds ``ssr``, ``n_iter``, ``converged``, ``method``,
-            and ``intercept`` when an additive effect was requested.
+            ``fit_meta`` holds ``ssr``, ``n_iter``, ``converged``, and
+            ``method``.
 
         Raises
         ------
@@ -111,17 +116,10 @@ class LinearIFE(IFEEstimator):
             n_factors=self.n_factors,
             unit=self.additive_unit_fe,
             time=self.additive_time_fe,
+            intercept=self.intercept,
             tol=self.tol,
             max_iter=self.max_iter,
         )
-        fit_meta: dict[str, Any] = {
-            "ssr": solution.ssr,
-            "n_iter": solution.n_iter,
-            "converged": solution.converged,
-            "method": self.method,
-        }
-        if solution.intercept is not None:
-            fit_meta["intercept"] = solution.intercept
         self.results_ = IFEResults(
             params=solution.beta,
             loadings=solution.loadings,
@@ -129,10 +127,16 @@ class LinearIFE(IFEEstimator):
             n_factors=self.n_factors,
             model=self,
             panel=panel,
+            intercept=solution.intercept,
             unit_fe=solution.unit_fe,
             time_fe=solution.time_fe,
             cov_params=solution.covariance,
-            fit_meta=fit_meta,
+            fit_meta={
+                "ssr": solution.ssr,
+                "n_iter": solution.n_iter,
+                "converged": solution.converged,
+                "method": self.method,
+            },
         )
         return self.results_
 

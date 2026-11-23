@@ -29,7 +29,7 @@ row per observed cell and builds dense $N \times T$ arrays on demand.
 | $R$ | Number of factors | `n_factors` |
 | $\alpha_i$ | Additive unit effect | `unit_fe` |
 | $\gamma_t$ | Additive time effect | `time_fe` |
-| $\mu$ | Grand mean, when additive effects are on | `fit_meta["intercept"]` |
+| $\mu$ | Grand mean | `intercept` |
 
 Two-way additive effects are a special case of the factor structure
 ($R = 2$, $\lambda_i = (\alpha_i, 1)'$, $f_t = (1, \gamma_t)'$). pyife keeps

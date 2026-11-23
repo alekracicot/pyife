@@ -28,8 +28,8 @@ class LSFit:
 
     ``factors`` is ``(T, R)`` with ``F.T @ F / T = I``. ``loadings`` is
     ``(N, R)``. ``unit_fe`` and ``time_fe`` are centered and present only when
-    that effect was requested. ``intercept`` is the level taken out with those
-    effects, and is ``None`` when neither was requested. ``covariance`` is the
+    that effect was requested. ``intercept`` is the grand mean ``μ``, and is
+    ``None`` when the model has no level. ``covariance`` is the
     homoskedastic covariance of ``beta``, or ``None`` when ``K = 0`` or there
     are no residual degrees of freedom.
     """
@@ -99,16 +99,18 @@ def iterative_least_squares(
     n_factors: int,
     unit: bool,
     time: bool,
+    intercept: bool,
     tol: float,
     max_iter: int,
 ) -> LSFit:
-    """Fit ``Y = Xβ + α_i + γ_t + λ'f + ε`` on the observed cells.
+    """Fit ``Y = μ + Xβ + α_i + γ_t + λ'f + ε`` on the observed cells.
 
-    With ``unit`` and ``time`` both False, nothing is demeaned and there is
-    no intercept. Missing residual cells are filled with the current
-    interactive fit before each factor update. An incomplete panel with
-    additive effects re-estimates those effects on the completed grid instead
-    of demeaning the observed cells once.
+    Unit or time effects contain the level, so either one implies
+    ``intercept``. With all three False, nothing is demeaned. Missing
+    residual cells are filled with the current interactive fit before each
+    factor update. An incomplete panel with a level or additive effects
+    re-estimates them on the completed grid instead of demeaning the observed
+    cells once.
 
     Parameters
     ----------
@@ -118,6 +120,8 @@ def iterative_least_squares(
         Number of factors ``R``.
     unit, time
         Include additive unit and time effects.
+    intercept
+        Include a grand mean ``μ``.
     tol
         Stop when the largest change in ``β`` is below ``tol``.
     max_iter
@@ -134,12 +138,13 @@ def iterative_least_squares(
         raise ValueError("max_iter must be >= 1")
     if tol <= 0:
         raise ValueError("tol must be positive")
-    if (unit or time) and n_factors > 0 and not panel.is_balanced:
+    intercept = intercept or unit or time
+    if intercept and n_factors > 0 and not panel.is_balanced:
         return _unbalanced_effects(
             panel, n_factors=n_factors, unit=unit, time=time, tol=tol, max_iter=max_iter
         )
 
-    outcome, covariates = _estimation_sample(panel, unit=unit, time=time)
+    outcome, covariates = _estimation_sample(panel, unit=unit, time=time, intercept=intercept)
     beta = ols(outcome, covariates)
     interactive = np.zeros((panel.n_units, panel.n_times))
     converged = n_factors == 0
@@ -161,30 +166,42 @@ def iterative_least_squares(
     factors, loadings = factor_step(residual, n_factors)
     interactive = loadings @ factors.T
     observed = outcome - _xb(covariates, beta) - _take(interactive, panel)
-    intercept, unit_fe, time_fe = _additive_effects(panel, beta, unit=unit, time=time)
+    level, unit_fe, time_fe = _additive_effects(
+        panel, beta, unit=unit, time=time, intercept=intercept
+    )
     return LSFit(
         beta=beta,
         loadings=loadings,
         factors=factors,
-        intercept=intercept,
+        intercept=level,
         unit_fe=unit_fe,
         time_fe=time_fe,
         ssr=float(observed @ observed),
         n_iter=n_iter,
         converged=converged,
-        covariance=_covariance(covariates, observed, panel, factors, n_factors, unit, time),
+        covariance=_covariance(
+            covariates,
+            observed,
+            panel,
+            factors,
+            n_factors=n_factors,
+            unit=unit,
+            time=time,
+            intercept=intercept,
+        ),
     )
 
 
 def _estimation_sample(
-    panel: PanelData, *, unit: bool, time: bool
+    panel: PanelData, *, unit: bool, time: bool, intercept: bool
 ) -> tuple[np.ndarray, np.ndarray]:
     """Outcome and covariates in row order, within-transformed when requested."""
     outcome = np.array(panel.y, dtype=float, copy=True)
     covariates = np.array(panel.X, dtype=float, copy=True)
-    if unit or time:
-        outcome = np.asarray(panel.demean(outcome, unit=unit, time=time), dtype=float)
-        covariates = np.asarray(panel.demean(covariates, unit=unit, time=time), dtype=float)
+    if intercept:
+        flags = {"unit": unit, "time": time, "intercept": True}
+        outcome = np.asarray(panel.demean(outcome, **flags), dtype=float)
+        covariates = np.asarray(panel.demean(covariates, **flags), dtype=float)
     return outcome, covariates
 
 
@@ -307,9 +324,9 @@ def _unbalanced_effects(
     tol: float,
     max_iter: int,
 ) -> LSFit:
-    """Least squares when additive effects and missing cells are both present.
+    """Least squares when a level or additive effects meet missing cells.
 
-    Each β step fills a missing cell with the current α_i + γ_t + μ + λ'f,
+    Each β step fills a missing cell with the current μ + α_i + γ_t + λ'f,
     then re-estimates those effects from the completed grid. β is ordinary
     least squares of the raw outcome on the raw covariates after that fit is
     subtracted. This is the update `xtife` uses for an incomplete panel.
@@ -350,6 +367,7 @@ def _unbalanced_effects(
     )
     observed = outcome - _xb(covariates, beta) - _take(effects.fitted, panel)
     basis = _augment_factors(effects.factors, unit=unit, time_fe=effects.time_fe)
+    centered = covariates - covariates.mean(axis=0)  # the level μ is always estimated here
     return LSFit(
         beta=beta,
         loadings=effects.loadings,
@@ -360,7 +378,16 @@ def _unbalanced_effects(
         ssr=float(observed @ observed),
         n_iter=n_iter,
         converged=converged,
-        covariance=_covariance(covariates, observed, panel, basis, n_factors, unit, time),
+        covariance=_covariance(
+            centered,
+            observed,
+            panel,
+            basis,
+            n_factors=n_factors,
+            unit=unit,
+            time=time,
+            intercept=True,
+        ),
     )
 
 
@@ -393,25 +420,29 @@ def _covariance(
     residual: np.ndarray,
     panel: PanelData,
     factors: np.ndarray,
+    *,
     n_factors: int,
     unit: bool,
     time: bool,
+    intercept: bool,
 ) -> np.ndarray | None:
     """Homoskedastic variance of β, σ² (X̃'X̃)⁻¹.
 
-    X̃ is the covariates after the additive within transform and after
-    projection off ``F``, unit by unit. Bai's (2009, Thm. 2) ``Z_i`` also
-    subtracts a loading-weighted average over units; that term is not applied
-    here, so these standard errors run small. Degrees of freedom: one per
-    slope, ``R(N+T-R)`` for the factors, and ``N-1`` / ``T-1`` for each
-    requested additive effect.
+    X̃ is the covariates after the within transform and after projection off
+    ``F``, unit by unit. Bai's (2009, Thm. 2) ``Z_i`` also subtracts a
+    loading-weighted average over units; that term is not applied here, so
+    these standard errors run small. Degrees of freedom: one per slope,
+    ``R(N+T-R)`` for the factors, one for the level, and ``N-1`` / ``T-1``
+    for unit / time effects.
     """
     k = covariates.shape[1]
     if k == 0:
         return None
     regressors = _residualize_on_factors(covariates, panel, factors)
     gram = regressors.T @ regressors
-    additive = (panel.n_units - 1 if unit else 0) + (panel.n_times - 1 if time else 0)
+    additive = (
+        int(intercept) + (panel.n_units - 1 if unit else 0) + (panel.n_times - 1 if time else 0)
+    )
     degrees = panel.n_obs - k - n_factors * (panel.n_units + panel.n_times - n_factors) - additive
     if degrees <= 0:
         return None
@@ -429,12 +460,15 @@ def _additive_effects(
     *,
     unit: bool,
     time: bool,
+    intercept: bool,
 ) -> tuple[float | None, np.ndarray | None, np.ndarray | None]:
     """Intercept, α, and γ of ``Y - Xβ`` on the observed cells."""
-    if not unit and not time:
+    if not intercept:
         return None, None, None
     fitted = panel.X @ beta if beta.size else 0.0
-    _demeaned, info = panel.demean(panel.y - fitted, unit=unit, time=time, return_info=True)
+    _demeaned, info = panel.demean(
+        panel.y - fitted, unit=unit, time=time, intercept=True, return_info=True
+    )
     unit_fe = None if info.unit_effects is None else np.asarray(info.unit_effects, dtype=float)
     time_fe = None if info.time_effects is None else np.asarray(info.time_effects, dtype=float)
     return float(np.reshape(info.grand_mean, -1)[0]), unit_fe, time_fe

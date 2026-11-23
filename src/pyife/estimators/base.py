@@ -36,6 +36,8 @@ class IFEResults:
         The estimator that produced this result.
     panel
         The panel the model was fitted on.
+    intercept
+        Grand mean ``μ``, or None when the model has no level.
     unit_fe
         Additive unit effects ``α``, shape ``(N,)``, or None.
     time_fe
@@ -54,6 +56,7 @@ class IFEResults:
     n_factors: int
     model: IFEEstimator
     panel: PanelData
+    intercept: float | None = None
     unit_fe: np.ndarray | None = None
     time_fe: np.ndarray | None = None
     cov_params: np.ndarray | None = None
@@ -71,6 +74,7 @@ class IFEResults:
         Standard errors, ``z``, and two-sided normal p-values are shown when
         ``cov_params`` is available.
         """
+        level = "none" if self.intercept is None else float_format.format(self.intercept).strip()
         lines = [
             "Interactive Fixed Effects Results",
             "=" * 60,
@@ -80,6 +84,7 @@ class IFEResults:
             f"Observations:    {self.panel.n_obs}",
             f"Factors (R):     {self.n_factors}",
             f"Balanced:        {self.panel.is_balanced}",
+            f"Intercept:       {level}",
             "-" * 60,
             f"{'coef':>16} {'std err':>10} {'z':>10} {'P>|z|':>10}",
         ]
@@ -120,6 +125,8 @@ class IFEEstimator(ABC):
     ----------
     n_factors
         Number of interactive factors ``R``. Zero is allowed.
+    intercept
+        Include a grand mean ``μ``. Unit or time effects already contain it.
     additive_unit_fe
         Include additive unit effects ``α_i``.
     additive_time_fe
@@ -141,6 +148,7 @@ class IFEEstimator(ABC):
         self,
         n_factors: int = 1,
         *,
+        intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
         max_iter: int = 1000,
@@ -150,6 +158,7 @@ class IFEEstimator(ABC):
         if n_factors < 0:
             raise ValueError("n_factors must be >= 0")
         self.n_factors = n_factors
+        self.intercept = intercept
         self.additive_unit_fe = additive_unit_fe
         self.additive_time_fe = additive_time_fe
         self.max_iter = max_iter
@@ -222,6 +231,7 @@ class IFEEstimator(ABC):
         del deep  # no nested estimators
         return {
             "n_factors": self.n_factors,
+            "intercept": self.intercept,
             "additive_unit_fe": self.additive_unit_fe,
             "additive_time_fe": self.additive_time_fe,
             "max_iter": self.max_iter,

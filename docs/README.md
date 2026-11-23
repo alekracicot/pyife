@@ -5,7 +5,7 @@
 | [api.md](api.md) | What you can call, with an example |
 | [linear_ife.md](linear_ife.md) | Linear IFE least squares: model, pseudocode, standard errors, validation, references |
 | [notation.md](notation.md) | Symbols and how they map to the papers |
-| [../benchmarks/README.md](../benchmarks/README.md) | Monte Carlo against the truth, OLS, and R (`xtife`, `fect`) |
+| [../benchmarks/README.md](../benchmarks/README.md) | Monte Carlo against the truth and R (`xtife`, `fect`) |
 | [papers/README.md](papers/README.md) | Reference PDFs and citations |
 
 ## Status
