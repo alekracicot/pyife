@@ -1,4 +1,4 @@
-"""Tests for estimator API stubs."""
+"""Tests for the estimator API and the unimplemented solvers."""
 
 from __future__ import annotations
 
@@ -28,14 +28,14 @@ def _panel() -> PanelData:
 
 def test_linear_fit_is_stub() -> None:
     est = LinearIFE(n_factors=2, method="two_step")
-    with pytest.raises(NotImplementedError, match="Phase 1"):
+    with pytest.raises(NotImplementedError, match="not implemented"):
         est.fit(_panel())
 
 
 def test_poisson_fit_is_stub() -> None:
     est = PoissonIFE(n_factors=1)
     assert est.link == "poisson"
-    with pytest.raises(NotImplementedError, match="Phase 1"):
+    with pytest.raises(NotImplementedError, match="not implemented"):
         est.fit(_panel())
 
 

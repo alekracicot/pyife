@@ -1,4 +1,4 @@
-"""Interactive fixed effects estimator API stubs."""
+"""Interactive fixed effects estimators."""
 
 from pyife.estimators.base import IFEEstimator, IFEResults
 from pyife.estimators.linear import LinearIFE

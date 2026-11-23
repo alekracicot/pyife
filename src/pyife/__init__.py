@@ -2,10 +2,12 @@
 
 from pyife.data import PanelData, PanelSpec
 from pyife.estimators.base import IFEEstimator, IFEResults
+from pyife.estimators.linear import LinearIFE
 
 __all__ = [
     "IFEEstimator",
     "IFEResults",
+    "LinearIFE",
     "PanelData",
     "PanelSpec",
     "__version__",

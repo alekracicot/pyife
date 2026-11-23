@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Monte Carlo output
+benchmarks/output/
+
+# macOS
+.DS_Store

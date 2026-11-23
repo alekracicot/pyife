@@ -1,50 +1,51 @@
-"""sklearn/statsmodels-style estimator API stubs for IFE models.
+"""Estimator base class and results container shared by all IFE models.
 
-Phase 1 ships structure only: ``fit``, ``summary``, ``predict``, and
-``average_partial_effects`` raise :class:`NotImplementedError` until solvers
-are implemented. Subclasses document the intended interface.
+The interface blends scikit-learn (``fit``, ``get_params``, ``set_params``)
+and statsmodels (a results object with ``summary``).
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from pyife.data.panel import PanelData
 
 
 @dataclass
 class IFEResults:
-    """Container for fitted interactive fixed effects results.
+    """Fitted interactive fixed effects model.
 
-    Attributes
+    Parameters
     ----------
     params
-        Estimated slope coefficients ``β`` (length ``K``).
+        Slope coefficients ``β``, shape ``(K,)``.
     loadings
-        Estimated factor loadings ``Λ`` with shape ``(N, R)``.
+        Factor loadings ``Λ``, shape ``(N, R)``.
     factors
-        Estimated factors ``F`` with shape ``(T, R)``.
-    unit_fe
-        Optional additive unit effects ``α`` with shape ``(N,)``.
-    time_fe
-        Optional additive time effects ``γ`` with shape ``(T,)``.
+        Factors ``F``, shape ``(T, R)``, normalized so ``F'F / T = I``.
     n_factors
-        Number of interactive factors ``R`` used in estimation.
+        Number of interactive factors ``R``.
     model
-        Back-reference to the estimator instance.
+        The estimator that produced this result.
     panel
-        Panel used for fitting.
+        The panel the model was fitted on.
+    unit_fe
+        Additive unit effects ``α``, shape ``(N,)``, or None.
+    time_fe
+        Additive time effects ``γ``, shape ``(T,)``, or None.
     cov_params
-        Optional covariance matrix for ``params``.
+        Covariance matrix of ``params``, shape ``(K, K)``, or None.
     ape
-        Optional average partial effects by covariate name.
+        Average partial effects by covariate name, or None.
     fit_meta
-        Free-form metadata (iterations, objective, bias corrections, …).
+        Solver details such as ``ssr``, ``n_iter``, and ``converged``.
     """
 
     params: np.ndarray
@@ -61,10 +62,15 @@ class IFEResults:
 
     @property
     def param_names(self) -> Sequence[str]:
+        """Covariate names, in the order of ``params``."""
         return tuple(self.panel.spec.covariates)
 
     def summary(self, float_format: str = "{:>10.4f}") -> str:
-        """Return a statsmodels-like text summary."""
+        """Return a statsmodels-style coefficient table.
+
+        Standard errors, ``z``, and two-sided normal p-values are shown when
+        ``cov_params`` is available.
+        """
         lines = [
             "Interactive Fixed Effects Results",
             "=" * 60,
@@ -77,26 +83,21 @@ class IFEResults:
             "-" * 60,
             f"{'coef':>16} {'std err':>10} {'z':>10} {'P>|z|':>10}",
         ]
-        se = None
-        if self.cov_params is not None:
-            se = np.sqrt(np.diag(self.cov_params))
+        se = None if self.cov_params is None else np.sqrt(np.diag(self.cov_params))
         names = self.param_names or [f"x{j}" for j in range(len(self.params))]
         for j, name in enumerate(names):
             coef = self.params[j]
             if se is None:
                 lines.append(f"{name:>16} {float_format.format(coef)}")
-            else:
-                z = coef / se[j] if se[j] > 0 else np.nan
-                # two-sided normal p-value placeholder (no scipy required here)
-                from math import erfc, sqrt
-
-                p = erfc(abs(z) / sqrt(2.0)) if np.isfinite(z) else np.nan
-                lines.append(
-                    f"{name:>16} {float_format.format(coef)} "
-                    f"{float_format.format(se[j])} "
-                    f"{float_format.format(z)} "
-                    f"{float_format.format(p)}"
-                )
+                continue
+            z = coef / se[j] if se[j] > 0 else np.nan
+            p = 2.0 * stats.norm.sf(abs(z))
+            lines.append(
+                f"{name:>16} {float_format.format(coef)} "
+                f"{float_format.format(se[j])} "
+                f"{float_format.format(z)} "
+                f"{float_format.format(p)}"
+            )
         if self.ape:
             lines.append("-" * 60)
             lines.append("Average partial effects:")
@@ -115,8 +116,25 @@ class IFEResults:
 class IFEEstimator(ABC):
     """Abstract base for interactive fixed effects estimators.
 
-    Mimics a blend of scikit-learn (``fit`` / ``predict``) and statsmodels
-    (``summary``, results objects, average partial effects).
+    Parameters
+    ----------
+    n_factors
+        Number of interactive factors ``R``. Zero is allowed.
+    additive_unit_fe
+        Include additive unit effects ``α_i``.
+    additive_time_fe
+        Include additive time effects ``γ_t``.
+    max_iter
+        Maximum number of outer iterations.
+    tol
+        Convergence tolerance on the largest change in ``β``.
+    random_state
+        Seed for solvers that use randomness.
+
+    Attributes
+    ----------
+    results_
+        The last :class:`IFEResults`, or None before :meth:`fit`.
     """
 
     def __init__(
@@ -140,8 +158,19 @@ class IFEEstimator(ABC):
         self.results_: IFEResults | None = None
 
     @abstractmethod
-    def fit(self, panel: PanelData, **kwargs: Any) -> IFEResults:
-        """Estimate the model on ``panel`` and return :class:`IFEResults`."""
+    def fit(self, panel: PanelData) -> IFEResults:
+        """Estimate the model on ``panel``.
+
+        Parameters
+        ----------
+        panel
+            Balanced or unbalanced panel.
+
+        Returns
+        -------
+        IFEResults
+            The fit. Also stored on ``results_``.
+        """
 
     def predict(
         self,
@@ -149,18 +178,16 @@ class IFEEstimator(ABC):
         *,
         X: np.ndarray | pd.DataFrame | None = None,
     ) -> np.ndarray:
-        """Predict conditional means / indices for new or in-sample data.
+        """Predict conditional means or indices. Not implemented yet.
 
         Parameters
         ----------
         panel
-            Optional panel providing ``(i, t)`` structure and covariates.
+            Panel providing the ``(i, t)`` structure and covariates.
         X
-            Optional covariate matrix aligned with ``panel`` rows.
+            Covariates aligned with ``panel`` rows.
         """
-        raise NotImplementedError(
-            f"{type(self).__name__}.predict is not implemented in Phase 1 stubs"
-        )
+        raise NotImplementedError(f"{type(self).__name__}.predict is not implemented yet")
 
     def average_partial_effects(
         self,
@@ -168,26 +195,31 @@ class IFEEstimator(ABC):
         *,
         covariates: Sequence[str] | None = None,
     ) -> Mapping[str, float]:
-        """Compute average partial effects (APEs) for selected covariates.
+        """Average partial effects of selected covariates. Not implemented yet.
 
         For nonlinear single-index models this averages the derivative of the
-        conditional mean with respect to each covariate across observed cells
-        (Chen, Fernández-Val & Weidner, 2021).
+        conditional mean over observed cells (Chen, Fernández-Val & Weidner,
+        2021).
         """
         raise NotImplementedError(
-            f"{type(self).__name__}.average_partial_effects is not implemented "
-            "in Phase 1 stubs"
+            f"{type(self).__name__}.average_partial_effects is not implemented yet"
         )
 
     def summary(self) -> str:
-        """Return a text summary of the fitted model."""
+        """Return the summary of the last fit.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`fit` has not been called.
+        """
         if self.results_ is None:
             raise RuntimeError("Call fit() before summary()")
         return self.results_.summary()
 
     def get_params(self, deep: bool = True) -> dict[str, Any]:
-        """sklearn-compatible parameter getter."""
-        del deep  # no nested estimators yet
+        """Return constructor arguments, as in scikit-learn."""
+        del deep  # no nested estimators
         return {
             "n_factors": self.n_factors,
             "additive_unit_fe": self.additive_unit_fe,
@@ -198,7 +230,7 @@ class IFEEstimator(ABC):
         }
 
     def set_params(self, **params: Any) -> IFEEstimator:
-        """sklearn-compatible parameter setter."""
+        """Set constructor arguments, as in scikit-learn."""
         for key, value in params.items():
             if not hasattr(self, key):
                 raise ValueError(f"Invalid parameter: {key}")

@@ -1,10 +1,11 @@
-"""Nonlinear single-index IFE estimator stubs (Chen et al. 2021).
+"""Nonlinear single-index IFE estimators. Not implemented yet.
 
-Planned backends:
+The classes fix the public interface. ``fit`` raises
+:class:`NotImplementedError`. Planned solvers:
 
-* Direct fixed-effects MLE with interactive factors (Chen, Fernández-Val &
-  Weidner, 2021) for logit, probit, ordered probit, Poisson.
-* Tractable two-step nuclear-norm + gradient descent (Zeleneev & Zhang, 2025).
+* ``"fe_mle"``: fixed-effects MLE (Chen, Fernández-Val & Weidner 2021).
+* ``"nnr_two_step"``: nuclear-norm start, then likelihood polish
+  (Zeleneev & Zhang 2025).
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ from pyife.data.panel import PanelData
 from pyife.estimators.base import IFEEstimator, IFEResults
 
 LinkName = Literal["logit", "probit", "poisson", "ordered_probit", "identity"]
+NonlinearMethod = Literal["fe_mle", "nnr_two_step"]
+_LINKS = ("logit", "probit", "poisson", "ordered_probit", "identity")
+_METHODS = ("fe_mle", "nnr_two_step")
 
 
 class NonlinearIFE(IFEEstimator):
-    """Nonlinear panel / network single-index model with interactive factors.
+    """Nonlinear single-index model with interactive factors. Not implemented yet.
 
-    Conditional mean / likelihood depends on the index::
+    The likelihood depends on the index::
 
         η_it = X_it' β + α_i + γ_t + λ_i' f_t + offset_it
 
@@ -29,14 +33,15 @@ class NonlinearIFE(IFEEstimator):
     Parameters
     ----------
     link
-        Single-index link / likelihood family.
+        Link and likelihood family.
     n_factors
         Number of interactive factors ``R``.
     method
-        Planned solver:
-
-        * ``"fe_mle"`` — Chen–Fernández-Val–Weidner fixed-effects MLE.
-        * ``"nnr_two_step"`` — Zeleneev–Zhang NNR initialization + GD.
+        Planned solver, ``"fe_mle"`` or ``"nnr_two_step"``.
+    additive_unit_fe, additive_time_fe, max_iter, tol, random_state
+        See :class:`~pyife.estimators.base.IFEEstimator`.
+    nuclear_penalty
+        Penalty for the nuclear-norm step.
     """
 
     def __init__(
@@ -44,7 +49,7 @@ class NonlinearIFE(IFEEstimator):
         link: LinkName = "logit",
         n_factors: int = 1,
         *,
-        method: Literal["fe_mle", "nnr_two_step"] = "nnr_two_step",
+        method: NonlinearMethod = "nnr_two_step",
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
         max_iter: int = 1000,
@@ -60,45 +65,46 @@ class NonlinearIFE(IFEEstimator):
             tol=tol,
             random_state=random_state,
         )
-        allowed = {"logit", "probit", "poisson", "ordered_probit", "identity"}
-        if link not in allowed:
-            raise ValueError(f"Unknown link: {link}")
-        if method not in {"fe_mle", "nnr_two_step"}:
-            raise ValueError(f"Unknown method: {method}")
+        if link not in _LINKS:
+            raise ValueError(f"Unknown link: {link!r}. Expected one of {_LINKS}.")
+        if method not in _METHODS:
+            raise ValueError(f"Unknown method: {method!r}. Expected one of {_METHODS}.")
         self.link = link
         self.method = method
         self.nuclear_penalty = nuclear_penalty
 
-    def fit(self, panel: PanelData, **kwargs: Any) -> IFEResults:
-        """Fit the nonlinear IFE model (solver not yet implemented)."""
-        del kwargs
-        _ = panel
+    def fit(self, panel: PanelData) -> IFEResults:
+        """Fit the model. Not implemented yet.
+
+        Raises
+        ------
+        NotImplementedError
+            Always.
+        """
         raise NotImplementedError(
-            "NonlinearIFE.fit solvers are not implemented in Phase 1. "
-            "Planned backends: Chen–Fernández-Val–Weidner FE-MLE and "
-            "Zeleneev–Zhang nuclear-norm two-step."
+            f"{type(self).__name__}(method={self.method!r}) is not implemented yet."
         )
 
     def get_params(self, deep: bool = True) -> dict[str, Any]:
+        """Return constructor arguments, as in scikit-learn."""
         params = super().get_params(deep=deep)
         params.update(
-            {
-                "link": self.link,
-                "method": self.method,
-                "nuclear_penalty": self.nuclear_penalty,
-            }
+            {"link": self.link, "method": self.method, "nuclear_penalty": self.nuclear_penalty}
         )
         return params
 
 
 class PoissonIFE(NonlinearIFE):
-    """Poisson IFE convenience wrapper with optional exposure/offset."""
+    """Poisson IFE with optional exposure. Not implemented yet.
+
+    Same parameters as :class:`NonlinearIFE`, with ``link="poisson"``.
+    """
 
     def __init__(
         self,
         n_factors: int = 1,
         *,
-        method: Literal["fe_mle", "nnr_two_step"] = "nnr_two_step",
+        method: NonlinearMethod = "nnr_two_step",
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
         max_iter: int = 1000,

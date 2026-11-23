@@ -3,57 +3,63 @@
 Linear and nonlinear **interactive fixed effects** (IFE) for large panel and
 network data.
 
-Phase 1 scaffolds the package layout, mathematical notation map, panel data
-containers, and sklearn/statsmodels-style estimator API stubs. Solvers are not
-implemented yet.
+$$
+Y_{it} = X_{it}'\beta + \alpha_i + \gamma_t + \lambda_i' f_t + \varepsilon_{it}
+$$
+
+**Status.** Linear IFE by least squares (Bai 2009) is implemented:
+`LinearIFE(method="ls")` handles balanced and unbalanced panels, optional
+additive effects, and homoskedastic standard errors. Nuclear-norm, bias
+correction, and nonlinear models are not implemented yet. See the
+[status table](docs/README.md#status).
 
 ## Install (development)
 
+Requires Python ≥ 3.10 and [uv](https://docs.astral.sh/uv/).
+
 ```bash
-pip install -e ".[dev]"
+uv sync            # package, plus the dev group: pytest, ruff, matplotlib
+uv run pytest
 ```
 
-Requires Python ≥ 3.10.
-
-## Quick sketch (API stubs)
+## Example
 
 ```python
-from pyife import PanelData
-from pyife.estimators import LinearIFE, PoissonIFE
+from pyife import PanelData, LinearIFE
 
-panel = PanelData.from_long(
-    df,
-    unit="i",
-    time="t",
-    outcome="y",
-    covariates=["x1", "x2"],
-    exposure="population",  # optional Poisson offset
-    additive_unit_fe=True,
-)
+panel = PanelData.from_long(df, unit="firm", time="year", outcome="y", covariates=["x1", "x2"])
+fit = LinearIFE(n_factors=2, additive_unit_fe=True, additive_time_fe=True).fit(panel)
 
-# Solvers raise NotImplementedError until later phases
-# LinearIFE(n_factors=2, method="two_step").fit(panel)
-# PoissonIFE(n_factors=2).fit(panel)
+fit.params  # β
+fit.cov_params  # homoskedastic covariance of β
+fit.factors  # F, shape (T, R)
+fit.loadings  # Λ, shape (N, R)
+print(fit.summary())
 ```
 
 ## Layout
 
-```
-src/pyife/          # package
-tests/              # unit tests
-benchmarks/         # timing harness placeholders
-docs/
-  MATH_SPEC.md      # notation map (linear / nonlinear / unbalanced / nuclear)
-  papers/           # legal free PDFs + citation README
+```text
+src/pyife/
+  data/panel.py          PanelData: long-format panel, dense views, within transform
+  estimators/base.py     IFEEstimator, IFEResults
+  estimators/linear.py   LinearIFE
+  estimators/ls.py       least-squares solver
+  estimators/nonlinear.py  NonlinearIFE, PoissonIFE (not implemented)
+tests/                   unit tests
+benchmarks/              Monte Carlo against the truth, OLS, and R
+docs/                    API, method notes, notation, papers
 ```
 
 ## Documentation
 
-* [Mathematical specification](docs/MATH_SPEC.md) — shared notation across Bai
-  (2009), Moon–Weidner, Chen–Fernández-Val–Weidner (2021), unbalanced-panel
-  refs, and nuclear-norm / two-step methods.
-* [Papers](docs/papers/README.md) — obtained free PDFs vs citation-only entries.
+* [API](docs/api.md)
+* [Linear IFE: least squares](docs/linear_ife.md)
+* [Notation](docs/notation.md)
+* [Benchmarks](benchmarks/README.md)
+* [Papers](docs/papers/README.md)
+* [Contributing and code conventions](CONTRIBUTING.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

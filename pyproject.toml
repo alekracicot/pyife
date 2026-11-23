@@ -35,8 +35,9 @@ dependencies = [
     "scipy>=1.10",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
+    "matplotlib>=3.8",
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "ruff>=0.4",
@@ -60,3 +61,16 @@ pythonpath = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "D", "SIM", "NPY"]
+ignore = [
+    "B007",  # loop counters such as n_iter are read after the loop
+    "D105",  # magic methods do not need docstrings
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "E402"]
