@@ -74,14 +74,21 @@ def test_summary_requires_fit() -> None:
         LinearIFE().summary()
 
 
-def test_summary_columns_line_up() -> None:
+@pytest.mark.parametrize("cov_type", ["nonrobust", None])
+def test_summary_columns_line_up(cov_type: str | None) -> None:
     panel, _ = ife_panel(0)
-    lines = LinearIFE(1).fit(panel).summary().splitlines()
-    header = next(line for line in lines if "std err" in line)
+    lines = LinearIFE(1, cov_type=cov_type).fit(panel).summary().splitlines()
+    header = next(line for line in lines if "coef" in line.split())
     row = next(line for line in lines if line.strip().startswith("x1 "))
     values = row.split()[1:]
     assert header.index("coef") + len("coef") == row.index(values[0]) + len(values[0])
-    assert header.rstrip().endswith("P>|z|") and len(header.rstrip()) == len(row.rstrip())
+    assert len(header.rstrip()) == len(row.rstrip())
+    if cov_type is None:
+        assert "std err" not in header and "P>|z|" not in header
+        assert len(values) == 1
+    else:
+        assert header.rstrip().endswith("P>|z|")
+        assert len(values) == 4
 
 
 def test_covariates_absorbed_or_collinear_are_rejected() -> None:

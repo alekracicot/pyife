@@ -313,7 +313,11 @@ class IFEResults:
     # Display
     # ------------------------------------------------------------------
     def summary(self) -> str:
-        """Return a statsmodels-style coefficient table."""
+        """Return a statsmodels-style coefficient table.
+
+        Standard errors, z statistics, and p-values appear only when the fit
+        has a covariance.
+        """
         number = "{:>10.4f}".format
         header = [
             ("Model", type(self.model).__name__),
@@ -337,14 +341,16 @@ class IFEResults:
             meta = self.fit_meta
             header.append(("Converged", f"{meta['converged']} ({meta['n_iter']} iter)"))
 
+        columns = [("coef", "estimate")]
+        if self.cov is not None:
+            columns += [("std err", "std_err"), ("z", "z"), ("P>|z|", "p_value")]
+
         lines = ["Interactive Fixed Effects Results", "=" * 60]
         lines += [f"{label + ':':<17}{value}" for label, value in header]
-        lines += ["-" * 60, f"{'':>16} {'coef':>10} {'std err':>10} {'z':>10} {'P>|z|':>10}"]
+        lines += ["-" * 60, f"{'':>16} " + " ".join(f"{label:>10}" for label, _ in columns)]
         table = self.tidy()
         for name, row in table.iterrows():
-            cells = [row["estimate"]]
-            if self.cov is not None:
-                cells += [row["std_err"], row["z"], row["p_value"]]
+            cells = [row[key] for _, key in columns]
             lines.append(f"{name:>16} " + " ".join(number(value) for value in cells))
         lines.append("=" * 60)
         return "\n".join(lines)

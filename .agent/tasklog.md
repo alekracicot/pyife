@@ -137,6 +137,12 @@ noted) and are reproducible from it.
 
 ## Log
 
+### 2026-11-25 · Summary table without a covariance
+
+`summary()` printed `std err`, `z`, and `P>|z|` headers even when `cov` was
+missing, so the header did not match the coefficient column. Those columns
+are now omitted together.
+
 ### 2026-11-25 · Audit: normalization, df, covariance, convergence
 
 Checked the four usual IFE pitfalls against the code. Normalization
