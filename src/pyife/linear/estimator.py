@@ -1,0 +1,265 @@
+"""Linear interactive fixed effects estimator.
+
+``method="ls"`` is Bai (2009) least squares, solved in
+:mod:`pyife.linear.solver`. Its scores use Bai's ``Z``
+(:mod:`pyife.linear.projection`), the shared :mod:`pyife.covariance` turns
+them into any covariance, and :mod:`pyife.linear.bias` holds the analytic
+bias corrections. The nuclear-norm and two-step estimators (Moon & Weidner
+2018) are planned as ``method="nuclear"`` and ``"two_step"``. See
+``docs/linear_ife.md``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import warnings
+from collections.abc import Mapping
+from typing import Any, Literal
+
+import numpy as np
+import pandas as pd
+
+from pyife.base import BiasCorrection, IFEEstimator
+from pyife.covariance import CovType
+from pyife.exceptions import ConvergenceWarning
+from pyife.linear.bias import analytic_bias_correction
+from pyife.linear.projection import project_out_factors
+from pyife.linear.solver import LSFit, iterative_least_squares
+from pyife.panel import PanelData
+from pyife.resampling import split_panel_jackknife
+from pyife.results import IFEResults
+
+LinearMethod = Literal["ls"]
+Start = Literal["best", "ols", "zero"]
+_METHODS = ("ls",)
+_PLANNED_METHODS = ("nuclear", "two_step")
+_STARTS = ("best", "ols", "zero")
+
+
+class LinearIFE(IFEEstimator):
+    """Linear panel regression with interactive fixed effects.
+
+    The model is::
+
+        Y_it = μ + X_it' β + α_i + γ_t + λ_i' f_t + ε_it
+
+    on the observed cells. Each additive term is included only when its flag
+    is set. The intercept is a flag, not a column of ones in ``X``: a constant
+    regressor is not identified next to the factors (Bai 2009, §4).
+
+    Parameters
+    ----------
+    n_factors
+        Number of interactive factors ``R``. ``0`` gives pooled OLS, or the
+        within estimator when additive effects are on.
+    method
+        Solver: ``"ls"``. ``"nuclear"`` and ``"two_step"`` are planned and
+        raise :class:`NotImplementedError`.
+    intercept, additive_unit_fe, additive_time_fe
+        Include ``μ``, ``α_i``, ``γ_t``. Unit or time effects contain ``μ``.
+    cov_type, cov_kwds
+        Covariance of ``β̂``, as in statsmodels: ``"nonrobust"``, ``"HC0"``,
+        ``"HC1"``, ``"cluster"`` (``groups=``), ``"hac-panel"``,
+        ``"hac-groupsum"`` (``maxlags=``), or ``"bootstrap"`` (``reps=``).
+        None skips it. See :mod:`pyife.covariance`.
+    bias_correction
+        ``"analytic"`` (Bai 2009 §7; Su, Wang & Wang 2025 on unbalanced
+        panels), ``"dynamic"`` (adds Moon & Weidner 2017's term for
+        predetermined regressors such as a lagged outcome), ``"jackknife"``
+        (split panel), or None. The analytic forms do not take weights.
+    bias_lags
+        Lags of serial correlation in the analytic correction (Bai 2009,
+        Remark 6), and the truncation of the dynamic term. 0 assumes none.
+    start
+        Starting ``β``: ``"ols"`` (pooled least squares), ``"zero"`` (factors
+        of ``Y`` first), ``"best"`` (both, keep the lower SSR), or an array.
+        The objective is not convex; ``"best"`` avoids the local optimum
+        pooled OLS falls into when ``X`` loads heavily on the factors.
+    max_iter
+        Maximum number of solver sweeps (one ``β`` update each, counting
+        SQUAREM's extrapolated sweeps).
+    tol
+        Stop when a sweep moves no entry of the solver state by more than
+        ``tol``: ``β`` and the fitted values on the unweighted paths, ``β``
+        and the factors on the weighted path (``docs/linear_ife.md`` §3).
+        Absolute, in the units of ``Y`` and ``β``.
+    random_state
+        Default seed for ``cov_type="bootstrap"``.
+
+    Examples
+    --------
+    >>> model = LinearIFE(2, cov_type="cluster", cov_kwds={"groups": "route"})
+    >>> fit = model.fit(panel)  # doctest: +SKIP
+    >>> print(fit.summary())  # doctest: +SKIP
+    """
+
+    def __init__(
+        self,
+        n_factors: int = 1,
+        *,
+        method: LinearMethod = "ls",
+        intercept: bool = True,
+        additive_unit_fe: bool = False,
+        additive_time_fe: bool = False,
+        cov_type: CovType | None = "nonrobust",
+        cov_kwds: Mapping[str, Any] | None = None,
+        bias_correction: BiasCorrection | None = None,
+        bias_lags: int = 0,
+        start: Start | np.ndarray = "best",
+        max_iter: int = 1000,
+        tol: float = 1e-8,
+        random_state: int | None = None,
+    ) -> None:
+        super().__init__(
+            n_factors,
+            intercept=intercept,
+            additive_unit_fe=additive_unit_fe,
+            additive_time_fe=additive_time_fe,
+            cov_type=cov_type,
+            cov_kwds=cov_kwds,
+            bias_correction=bias_correction,
+            max_iter=max_iter,
+            tol=tol,
+            random_state=random_state,
+        )
+        if method in _PLANNED_METHODS:
+            raise NotImplementedError(
+                f"LinearIFE(method={method!r}) is planned but not implemented yet; use method='ls'."
+            )
+        if method not in _METHODS:
+            raise ValueError(f"Unknown method: {method!r}. Expected one of {_METHODS}.")
+        if isinstance(start, str) and start not in _STARTS:
+            raise ValueError(f"Unknown start: {start!r}. Expected one of {_STARTS} or an array.")
+        if bias_lags < 0:
+            raise ValueError("bias_lags must be >= 0")
+        self.method = method
+        self.bias_lags = bias_lags
+        self.start = start
+
+    def fit(self, panel: PanelData) -> IFEResults:
+        """Fit the model on ``panel``.
+
+        A weight column in the panel gives weighted least squares.
+        """
+        solution = self._solve(panel)
+        if not solution.converged:
+            warnings.warn(
+                f"LinearIFE did not converge in {self.max_iter} iterations; "
+                "raise max_iter or loosen tol.",
+                ConvergenceWarning,
+                stacklevel=2,
+            )
+        results = IFEResults(
+            params=pd.Series(solution.beta, index=list(panel.spec.covariates), dtype=float),
+            resid=solution.resid,
+            loadings=solution.loadings,
+            factors=solution.factors,
+            model=self,
+            panel=panel,
+            df_resid=self.df_resid(panel),
+            intercept=solution.intercept,
+            unit_fe=solution.unit_fe,
+            time_fe=solution.time_fe,
+            singular_values=solution.singular_values,
+            fit_meta={"n_iter": solution.n_iter, "converged": solution.converged},
+        )
+        if self.bias_correction is not None:
+            results = self._bias_corrected(results)
+        if self.cov_type is not None:
+            results = results.get_robustcov_results(self.cov_type, **self.cov_kwds)
+        self.results_ = results
+        return results
+
+    def scores_and_bread(self, results: IFEResults) -> tuple[np.ndarray, np.ndarray] | None:
+        """``w_it z_it ε̂_it`` and ``(Z'WZ)⁻¹``, with Bai's ``Z`` (``w = 1`` unweighted)."""
+        if results.params.size == 0:
+            return None
+        z, weights = self._z(results), results.weights
+        try:
+            bread = np.linalg.inv(z.T @ (weights[:, None] * z))
+        except np.linalg.LinAlgError:
+            return None
+        return z * (weights * results.resid)[:, None], bread
+
+    def predict(self, data: pd.DataFrame | None = None) -> pd.Series:
+        """Predictions of the last fit; see :meth:`IFEResults.predict`."""
+        if self.results_ is None:
+            raise RuntimeError("Call fit() before predict()")
+        return self.results_.predict(data)
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:
+        """Return constructor arguments, as in scikit-learn."""
+        params = super().get_params(deep=deep)
+        params.update(
+            {
+                "method": self.method,
+                "bias_lags": self.bias_lags,
+                "start": self.start,
+            }
+        )
+        return params
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def _effects(self) -> dict[str, bool]:
+        return {
+            "unit": self.additive_unit_fe,
+            "time": self.additive_time_fe,
+            "intercept": self.intercept,
+        }
+
+    def _solve(self, panel: PanelData) -> LSFit:
+        """Run the solver from each start and keep the lowest (weighted) SSR."""
+        if isinstance(self.start, str):
+            zero = np.zeros(panel.n_covariates)
+            starts = {"ols": [None], "zero": [zero], "best": [None, zero]}[self.start]
+            if not (self.n_factors and panel.n_covariates):
+                starts = [None]  # nothing to choose between
+        else:
+            starts = [np.asarray(self.start, dtype=float)]
+        weights = np.ones(panel.n_obs) if panel.weights is None else panel.weights
+        fits = [
+            iterative_least_squares(
+                panel,
+                n_factors=self.n_factors,
+                **self._effects(),
+                tol=self.tol,
+                max_iter=self.max_iter,
+                start=start,
+            )
+            for start in starts
+        ]
+        return min(fits, key=lambda fit: float(weights @ fit.resid**2))
+
+    def _z(self, results: IFEResults) -> np.ndarray:
+        return project_out_factors(
+            results.panel.X, results.panel, results.loadings, results.factors, **self._effects()
+        )
+
+    def _bias_corrected(self, results: IFEResults) -> IFEResults:
+        if self.bias_correction == "jackknife":
+            beta = split_panel_jackknife(results)
+        else:
+            if results.panel.weights is not None:
+                raise NotImplementedError(
+                    "The analytic bias correction does not take weights. "
+                    "Use bias_correction='jackknife'."
+                )
+            beta = analytic_bias_correction(
+                results.panel,
+                results.params.to_numpy(),
+                results.loadings,
+                results.factors,
+                results.resid,
+                self._z(results),
+                **self._effects(),
+                lags=self.bias_lags,
+                dynamic=self.bias_correction == "dynamic",
+            )
+        return dataclasses.replace(
+            results,
+            params=pd.Series(beta, index=results.params.index),
+            bias_correction=self.bias_correction,
+            fit_meta={**results.fit_meta, "params_uncorrected": results.params},
+        )

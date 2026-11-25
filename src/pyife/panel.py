@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -305,21 +306,21 @@ class PanelData:
     # ------------------------------------------------------------------
     # Long-format accessors
     # ------------------------------------------------------------------
-    @property
+    @cached_property
     def y(self) -> np.ndarray:
-        """Outcome, shape ``(n_obs,)``."""
-        return self.frame[self.spec.outcome].to_numpy(dtype=float)
+        """Outcome, shape ``(n_obs,)``. Read once and read-only."""
+        return _read_only(self.frame[self.spec.outcome].to_numpy(dtype=float))
 
-    @property
+    @cached_property
     def X(self) -> np.ndarray:
-        """Covariates, shape ``(n_obs, K)``."""
+        """Covariates, shape ``(n_obs, K)``. Read once and read-only."""
         if not self.spec.covariates:
-            return np.empty((self.n_obs, 0), dtype=float)
-        return self.frame.loc[:, list(self.spec.covariates)].to_numpy(dtype=float)
+            return _read_only(np.empty((self.n_obs, 0), dtype=float))
+        return _read_only(self.frame.loc[:, list(self.spec.covariates)].to_numpy(dtype=float))
 
-    @property
+    @cached_property
     def exposure(self) -> np.ndarray | None:
-        """Log exposure ``log(o_it)``, shape ``(n_obs,)``, or None.
+        """Log exposure ``log(o_it)``, shape ``(n_obs,)``, or None. Read once and read-only.
 
         Raises
         ------
@@ -330,17 +331,17 @@ class PanelData:
             return None
         values = self.frame[self.spec.exposure].to_numpy(dtype=float)
         if self.spec.log_exposure:
-            return values
+            return _read_only(values)
         if np.any(values <= 0):
             raise ValueError("Raw exposure must be strictly positive")
-        return np.log(values)
+        return _read_only(np.log(values))
 
-    @property
+    @cached_property
     def weights(self) -> np.ndarray | None:
-        """Observation weights, shape ``(n_obs,)``, or None."""
+        """Observation weights, shape ``(n_obs,)``, or None. Read once and read-only."""
         if self.spec.weights is None:
             return None
-        return self.frame[self.spec.weights].to_numpy(dtype=float)
+        return _read_only(self.frame[self.spec.weights].to_numpy(dtype=float))
 
     @property
     def unit_codes(self) -> np.ndarray:
@@ -409,6 +410,13 @@ class PanelData:
             offset[self.unit_codes, self.time_codes] = self.exposure
         return offset
 
+    def subset(self, rows: np.ndarray) -> PanelData:
+        """Panel of the selected rows: a boolean mask or positions in ``frame``.
+
+        Units and periods with no selected row drop out, and codes are rebuilt.
+        """
+        return PanelData(self.frame.iloc[np.asarray(rows)], self.spec)
+
     # ------------------------------------------------------------------
     # Within transform
     # ------------------------------------------------------------------
@@ -429,9 +437,9 @@ class PanelData:
         ``entity`` flag. Each column is demeaned with its own means. Rows are
         matched by position, not by index label.
 
-        Two-way demeaning on a balanced, unweighted panel is the closed form
-        ``Z - unit mean - time mean + grand mean``. Otherwise it alternates
-        unit and time means until both are flat.
+        Two-way demeaning alternates unit and time means until both are flat.
+        On a balanced, unweighted panel the first pass is already exact
+        (``Z - unit mean - time mean + grand mean``).
 
         Parameters
         ----------
@@ -572,7 +580,9 @@ class PanelData:
             return columns.copy(), np.zeros(width), None, None
 
         if unit and time:
-            out, unit_effects, time_effects = self._demean_two_way(columns, weights)
+            out, unit_effects, time_effects = self._demean_two_way(
+                columns, weights, unit_mass, time_mass
+            )
             grand, unit_effects, time_effects = _center_effects(
                 unit_effects, time_effects, unit_mass, time_mass
             )
@@ -604,6 +614,8 @@ class PanelData:
         self,
         columns: np.ndarray,
         weights: np.ndarray | None,
+        unit_mass: np.ndarray,
+        time_mass: np.ndarray,
         *,
         tol: float = 1e-12,
         max_iter: int = 1000,
@@ -611,18 +623,13 @@ class PanelData:
         """Project out unit and time means by alternating them.
 
         A balanced, unweighted panel is exact after the first pass; the second
-        pass sees numerical zeros and stops. An unbalanced panel runs until
-        both sets of means are below ``tol``.
+        pass sees numerical zeros and stops. Otherwise it runs until both sets
+        of means are below ``tol`` times the size of the data.
         """
         out = columns.copy()
         unit_effects = np.zeros((self.n_units, columns.shape[1]), dtype=float)
         time_effects = np.zeros((self.n_times, columns.shape[1]), dtype=float)
-        unit_mass = np.bincount(self.unit_codes, weights=weights, minlength=self.n_units).astype(
-            float
-        )
-        time_mass = np.bincount(self.time_codes, weights=weights, minlength=self.n_times).astype(
-            float
-        )
+        scale = max(1.0, float(np.max(np.abs(columns))))
         for _ in range(max_iter):
             unit_means = _group_means(out, self.unit_codes, self.n_units, unit_mass, weights)
             out = out - unit_means[self.unit_codes]
@@ -631,12 +638,12 @@ class PanelData:
             out = out - time_means[self.time_codes]
             time_effects += time_means
             movement = max(float(np.max(np.abs(unit_means))), float(np.max(np.abs(time_means))))
-            if movement < tol:
+            if movement < tol * scale:
                 break
         else:
             raise RuntimeError(
-                "Two-way demeaning did not converge. Check for a disconnected "
-                "unit-time pattern or increase the panel's overlap."
+                f"Two-way demeaning did not converge in {max_iter} passes. "
+                "Rescale the data or check for units and periods that barely overlap."
             )
         return out, unit_effects, time_effects
 
@@ -654,3 +661,10 @@ class PanelData:
 
     def __repr__(self) -> str:
         return self.summary()
+
+
+def _read_only(values: np.ndarray) -> np.ndarray:
+    """Copy ``values`` and lock the copy, so a cached array cannot change."""
+    values = np.array(values, dtype=float)
+    values.flags.writeable = False
+    return values

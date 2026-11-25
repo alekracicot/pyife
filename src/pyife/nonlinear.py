@@ -1,7 +1,9 @@
-"""Nonlinear single-index IFE estimators. Not implemented yet.
+"""Nonlinear single-index IFE estimators. Planned, not implemented.
 
-The classes fix the public interface. ``fit`` raises
-:class:`NotImplementedError`. Planned solvers:
+The classes sketch the planned interface and are not exported from
+:mod:`pyife`. ``fit``, ``predict``, and ``average_partial_effects`` raise
+:class:`NotImplementedError`. Use :class:`~pyife.LinearIFE` for linear models.
+Planned solvers:
 
 * ``"fe_mle"``: fixed-effects MLE (Chen, Fernández-Val & Weidner 2021).
 * ``"nnr_two_step"``: nuclear-norm start, then likelihood polish
@@ -10,14 +12,19 @@ The classes fix the public interface. ``fit`` raises
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
-from pyife.data.panel import PanelData
-from pyife.estimators.base import IFEEstimator, IFEResults
+import numpy as np
 
-LinkName = Literal["logit", "probit", "poisson", "ordered_probit", "identity"]
+from pyife.base import BiasCorrection, IFEEstimator
+from pyife.covariance import CovType
+from pyife.panel import PanelData
+from pyife.results import IFEResults
+
+LinkName = Literal["logit", "probit", "poisson", "ordered_probit"]
 NonlinearMethod = Literal["fe_mle", "nnr_two_step"]
-_LINKS = ("logit", "probit", "poisson", "ordered_probit", "identity")
+_LINKS = ("logit", "probit", "poisson", "ordered_probit")
 _METHODS = ("fe_mle", "nnr_two_step")
 
 
@@ -38,8 +45,10 @@ class NonlinearIFE(IFEEstimator):
         Number of interactive factors ``R``.
     method
         Planned solver, ``"fe_mle"`` or ``"nnr_two_step"``.
-    intercept, additive_unit_fe, additive_time_fe, max_iter, tol, random_state
-        See :class:`~pyife.estimators.base.IFEEstimator`.
+    intercept, additive_unit_fe, additive_time_fe, cov_type, cov_kwds
+        See :class:`~pyife.base.IFEEstimator`.
+    bias_correction, max_iter, tol, random_state
+        See :class:`~pyife.base.IFEEstimator`.
     nuclear_penalty
         Penalty for the nuclear-norm step.
     """
@@ -53,6 +62,9 @@ class NonlinearIFE(IFEEstimator):
         intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
+        cov_type: CovType | None = "nonrobust",
+        cov_kwds: Mapping[str, Any] | None = None,
+        bias_correction: BiasCorrection | None = None,
         max_iter: int = 1000,
         tol: float = 1e-8,
         random_state: int | None = None,
@@ -63,6 +75,9 @@ class NonlinearIFE(IFEEstimator):
             intercept=intercept,
             additive_unit_fe=additive_unit_fe,
             additive_time_fe=additive_time_fe,
+            cov_type=cov_type,
+            cov_kwds=cov_kwds,
+            bias_correction=bias_correction,
             max_iter=max_iter,
             tol=tol,
             random_state=random_state,
@@ -83,8 +98,20 @@ class NonlinearIFE(IFEEstimator):
         NotImplementedError
             Always.
         """
-        raise NotImplementedError(
-            f"{type(self).__name__}(method={self.method!r}) is not implemented yet."
+        raise NotImplementedError(self._planned("fit"))
+
+    def predict(self, panel: PanelData | None = None) -> np.ndarray:
+        """Predict conditional means. Not implemented yet."""
+        raise NotImplementedError(self._planned("predict"))
+
+    def average_partial_effects(self, panel: PanelData | None = None) -> Mapping[str, float]:
+        """Average partial effects (Chen, Fernández-Val & Weidner 2021). Not implemented yet."""
+        raise NotImplementedError(self._planned("average_partial_effects"))
+
+    def _planned(self, what: str) -> str:
+        return (
+            f"{type(self).__name__}.{what} is not implemented yet; nonlinear IFE is planned "
+            "(see the status table in docs/README.md). Use pyife.LinearIFE for linear models."
         )
 
     def get_params(self, deep: bool = True) -> dict[str, Any]:
@@ -110,6 +137,9 @@ class PoissonIFE(NonlinearIFE):
         intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
+        cov_type: CovType | None = "nonrobust",
+        cov_kwds: Mapping[str, Any] | None = None,
+        bias_correction: BiasCorrection | None = None,
         max_iter: int = 1000,
         tol: float = 1e-8,
         random_state: int | None = None,
@@ -122,8 +152,17 @@ class PoissonIFE(NonlinearIFE):
             intercept=intercept,
             additive_unit_fe=additive_unit_fe,
             additive_time_fe=additive_time_fe,
+            cov_type=cov_type,
+            cov_kwds=cov_kwds,
+            bias_correction=bias_correction,
             max_iter=max_iter,
             tol=tol,
             random_state=random_state,
             nuclear_penalty=nuclear_penalty,
         )
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:
+        """Return constructor arguments; the link is fixed to Poisson."""
+        params = super().get_params(deep=deep)
+        del params["link"]
+        return params

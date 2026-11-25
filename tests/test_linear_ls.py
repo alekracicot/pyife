@@ -5,33 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+import statsmodels.api as sm
+from simulate import panel_from_grid, random_mask, with_weights
 
-from pyife import PanelData
-from pyife.estimators import LinearIFE
-from pyife.estimators.ls import iterative_least_squares
-
-
-def _panel_from_dense(
-    outcome: np.ndarray,
-    covariates: np.ndarray | None = None,
-) -> PanelData:
-    n_units, n_times = outcome.shape
-    rows: list[dict[str, float]] = []
-    for unit in range(n_units):
-        for time in range(n_times):
-            row = {"i": unit, "t": time, "y": float(outcome[unit, time])}
-            if covariates is not None:
-                for covariate in range(covariates.shape[-1]):
-                    row[f"x{covariate + 1}"] = float(covariates[unit, time, covariate])
-            rows.append(row)
-    names = () if covariates is None else tuple(f"x{k + 1}" for k in range(covariates.shape[-1]))
-    return PanelData.from_long(
-        pd.DataFrame(rows),
-        unit="i",
-        time="t",
-        outcome="y",
-        covariates=names,
-    )
+from pyife import LinearIFE
+from pyife.linear.solver import accelerated_fixed_point, factor_step, iterative_least_squares
 
 
 def test_r0_matches_ols_and_reports_standard_errors() -> None:
@@ -39,7 +17,7 @@ def test_r0_matches_ols_and_reports_standard_errors() -> None:
     covariates = rng.normal(size=(6, 5, 2))
     beta = np.array([1.5, -0.25])
     outcome = np.einsum("ntk,k->nt", covariates, beta) + rng.normal(size=(6, 5))
-    panel = _panel_from_dense(outcome, covariates)
+    panel = panel_from_grid(outcome, covariates)
     fit = iterative_least_squares(
         panel, n_factors=0, unit=False, time=False, intercept=False, tol=1e-10, max_iter=5
     )
@@ -48,14 +26,13 @@ def test_r0_matches_ols_and_reports_standard_errors() -> None:
     sigma2 = float(residual @ residual) / (panel.n_obs - beta.size)
     expected = sigma2 * np.linalg.inv(panel.X.T @ panel.X)
     np.testing.assert_allclose(fit.beta, estimate)
-    assert fit.covariance is not None
-    np.testing.assert_allclose(fit.covariance, expected)
     assert fit.n_iter == 0
     assert fit.converged
     assert fit.intercept is None
     assert fit.unit_fe is None and fit.time_fe is None
-    text = LinearIFE(n_factors=0).fit(panel).summary()
-    assert "std err" in text
+    results = LinearIFE(n_factors=0, intercept=False).fit(panel)
+    np.testing.assert_allclose(results.cov_params(), expected)
+    assert "std err" in results.summary()
 
 
 def test_r0_two_way_recovers_additive_effects() -> None:
@@ -67,7 +44,7 @@ def test_r0_two_way_recovers_additive_effects() -> None:
     gamma = np.linspace(-0.3, 0.3, n_times)
     gamma = gamma - gamma.mean()
     outcome = covariates[:, :, 0] * beta[0] + alpha[:, None] + gamma[None, :] + 0.4
-    panel = _panel_from_dense(outcome, covariates)
+    panel = panel_from_grid(outcome, covariates)
     fit = iterative_least_squares(
         panel, n_factors=0, unit=True, time=True, intercept=True, tol=1e-12, max_iter=5
     )
@@ -83,7 +60,7 @@ def test_r0_two_way_recovers_additive_effects() -> None:
 def test_factor_normalization_and_rank_one_fit() -> None:
     rng = np.random.default_rng(2)
     outcome = rng.normal(size=(8, 6))
-    panel = _panel_from_dense(outcome)
+    panel = panel_from_grid(outcome)
     fit = iterative_least_squares(
         panel, n_factors=1, unit=False, time=False, intercept=False, tol=1e-10, max_iter=5
     )
@@ -108,7 +85,7 @@ def test_noiseless_interactive_effects_recover_beta() -> None:
     covariates = rng.normal(size=(n_units, n_times, beta.size))
     covariates = covariates + interactive[:, :, None]
     outcome = np.einsum("ntk,k->nt", covariates, beta) + interactive
-    panel = _panel_from_dense(outcome, covariates)
+    panel = panel_from_grid(outcome, covariates)
     fit = LinearIFE(n_factors=rank, tol=1e-10, max_iter=200).fit(panel)
     np.testing.assert_allclose(fit.params, beta, atol=1e-6)
     assert fit.fit_meta["converged"]
@@ -118,30 +95,6 @@ def test_noiseless_interactive_effects_recover_beta() -> None:
     np.testing.assert_allclose(gram, np.eye(rank), atol=1e-8)
     off_diagonal = fit.loadings.T @ fit.loadings
     np.testing.assert_allclose(off_diagonal, np.diag(np.diag(off_diagonal)), atol=1e-6)
-
-
-def _masked_panel(
-    outcome: np.ndarray,
-    covariates: np.ndarray,
-    mask: np.ndarray,
-) -> PanelData:
-    rows = []
-    for i, t in zip(*np.where(mask), strict=True):
-        rows.append(
-            {
-                "i": int(i),
-                "t": int(t),
-                "y": float(outcome[i, t]),
-                "x1": float(covariates[i, t, 0]),
-            }
-        )
-    return PanelData.from_long(
-        pd.DataFrame(rows),
-        unit="i",
-        time="t",
-        outcome="y",
-        covariates=["x1"],
-    )
 
 
 def test_unbalanced_noiseless_panel_recovers_beta() -> None:
@@ -157,23 +110,10 @@ def test_unbalanced_noiseless_panel_recovers_beta() -> None:
     mask = rng.random((n_units, n_times)) > 0.25
     mask[np.arange(n_units), rng.integers(0, n_times, n_units)] = True
     mask[rng.integers(0, n_units, n_times), np.arange(n_times)] = True
-    rows = []
-    for unit, time in zip(*np.where(mask), strict=True):
-        rows.append(
-            {
-                "i": int(unit),
-                "t": int(time),
-                "y": float(outcome[unit, time]),
-                "x1": float(covariates[unit, time, 0]),
-            }
-        )
-    panel = PanelData.from_long(
-        pd.DataFrame(rows), unit="i", time="t", outcome="y", covariates=["x1"]
-    )
+    panel = panel_from_grid(outcome, covariates, mask)
     fit = LinearIFE(n_factors=rank, tol=1e-10, max_iter=300).fit(panel)
     np.testing.assert_allclose(fit.params, beta, atol=1e-5)
-    assert fit.cov_params is not None
-    assert np.all(np.isfinite(fit.cov_params))
+    assert np.isfinite(fit.cov).all()
 
 
 def test_unbalanced_additive_effects_recover_beta() -> None:
@@ -198,7 +138,7 @@ def test_unbalanced_additive_effects_recover_beta() -> None:
         (True, True, alpha[:, None] + gamma[None, :]),
     ):
         outcome = covariates[:, :, 0] * beta[0] + interactive + shift
-        panel = _masked_panel(outcome, covariates, mask)
+        panel = panel_from_grid(outcome, covariates, mask)
         fit = LinearIFE(
             n_factors=rank,
             additive_unit_fe=unit,
@@ -208,8 +148,8 @@ def test_unbalanced_additive_effects_recover_beta() -> None:
         ).fit(panel)
         np.testing.assert_allclose(fit.params, beta, atol=1e-5)
         assert fit.fit_meta["converged"]
-        assert fit.fit_meta["ssr"] < 1e-8
-        assert fit.cov_params is not None and np.all(np.isfinite(fit.cov_params))
+        assert fit.ssr < 1e-8
+        assert np.isfinite(fit.cov).all()
         if unit:
             assert fit.unit_fe is not None
             assert fit.unit_fe.sum() == pytest.approx(0.0, abs=1e-8)
@@ -242,7 +182,7 @@ def test_intercept_recovers_the_level(missing: bool) -> None:
         mask[rng.integers(0, outcome.shape[0], outcome.shape[1]), np.arange(outcome.shape[1])] = (
             True
         )
-    panel = _masked_panel(outcome, covariates, mask)
+    panel = panel_from_grid(outcome, covariates, mask)
     fit = LinearIFE(n_factors=1, tol=1e-10, max_iter=500).fit(panel)
     np.testing.assert_allclose(fit.params, [1.5], atol=1e-5)
     assert fit.intercept == pytest.approx(2.5, abs=1e-5)
@@ -253,8 +193,81 @@ def test_intercept_recovers_the_level(missing: bool) -> None:
 def test_intercept_off_reports_none() -> None:
     rng = np.random.default_rng(7)
     outcome, covariates = _noiseless_with_level(rng, level=0.0)
-    panel = _panel_from_dense(outcome, covariates)
+    panel = panel_from_grid(outcome, covariates)
     fit = LinearIFE(n_factors=1, intercept=False, tol=1e-10).fit(panel)
     np.testing.assert_allclose(fit.params, [1.5], atol=1e-6)
     assert fit.intercept is None
     assert "Intercept:       none" in fit.summary()
+
+
+# ----------------------------------------------------------------------
+# Speed-ups: warm factor step, SQUAREM, weighted regressions
+# ----------------------------------------------------------------------
+def test_warm_factor_step_matches_the_svd() -> None:
+    rng = np.random.default_rng(8)
+    residual = rng.normal(size=(30, 3)) @ rng.normal(size=(3, 25)) * 3 + rng.normal(size=(30, 25))
+    factors, loadings, values = factor_step(residual, 3)
+    nearby = factors + 0.05 * rng.normal(size=factors.shape)
+    warm_factors, warm_loadings, warm_values = factor_step(residual, 3, start=nearby)
+    np.testing.assert_allclose(warm_factors, factors, atol=1e-8)
+    np.testing.assert_allclose(warm_loadings, loadings, atol=1e-8)
+    np.testing.assert_allclose(warm_values, values[:3], rtol=1e-10)
+
+
+def test_squarem_reaches_the_fixed_point_in_few_steps() -> None:
+    rng = np.random.default_rng(9)
+    basis, _ = np.linalg.qr(rng.normal(size=(5, 5)))
+    contraction = basis @ np.diag([0.99, 0.9, 0.5, 0.3, 0.1]) @ basis.T
+    shift = rng.normal(size=5)
+    target = np.linalg.solve(np.eye(5) - contraction, shift)
+
+    def step(state: np.ndarray) -> np.ndarray:
+        return contraction @ state + shift
+
+    def objective(state: np.ndarray) -> float:
+        return float((state - target) @ (state - target))
+
+    state, n_steps, converged = accelerated_fixed_point(
+        step, objective, np.zeros(5), tol=1e-10, max_iter=5000
+    )
+    assert converged
+    np.testing.assert_allclose(state, target, atol=1e-7)
+    assert n_steps < 250  # plain iteration needs about 2,500 steps
+
+
+def test_weighted_two_way_r0_matches_wls_with_dummies() -> None:
+    rng = np.random.default_rng(10)
+    covariates = rng.normal(size=(8, 6, 2))
+    outcome = covariates @ np.array([1.0, -2.0]) + rng.normal(size=(8, 6, 1))[..., 0]
+    outcome += rng.normal(size=(8, 1)) + rng.normal(size=(1, 6))
+    panel = panel_from_grid(outcome, covariates, random_mask(rng, 8, 6, 0.2))
+    weights = rng.uniform(0.1, 10.0, panel.n_obs)
+    fit = LinearIFE(0, additive_unit_fe=True, additive_time_fe=True, tol=1e-12, cov_type=None)
+    fit = fit.fit(with_weights(panel, weights))
+    dummies = pd.get_dummies(panel.frame[["i", "t"]].astype(str), drop_first=True)
+    design = np.column_stack([panel.X, np.ones(panel.n_obs), dummies.to_numpy(float)])
+    expected = sm.WLS(panel.y, design, weights=weights).fit().params[:2]
+    np.testing.assert_allclose(fit.params, expected, atol=1e-8)
+
+
+@pytest.mark.parametrize(("unit", "time"), [(True, False), (False, True), (True, True)])
+def test_weighted_fit_meets_its_first_order_conditions(unit: bool, time: bool) -> None:
+    rng = np.random.default_rng(11)
+    loadings, factors = rng.normal(size=(25, 1)), rng.normal(size=(20, 1))
+    covariates = rng.normal(size=(25, 20, 1)) + (loadings @ factors.T)[..., None]
+    outcome = 1.5 * covariates[..., 0] + loadings @ factors.T + rng.normal(size=(25, 20))
+    panel = panel_from_grid(outcome, covariates, random_mask(rng, 25, 20, 0.2))
+    weights = np.exp(rng.uniform(-7, 7, panel.n_obs))  # spread over six orders of magnitude
+    model = LinearIFE(1, additive_unit_fe=unit, additive_time_fe=time, tol=1e-10, max_iter=2000)
+    fit = model.set_params(cov_type=None).fit(with_weights(panel, weights))
+    assert fit.fit_meta["converged"]
+    score = np.zeros((panel.n_units, panel.n_times))
+    score[panel.unit_codes, panel.time_codes] = weights * fit.resid
+    scale = np.abs(score).max()
+    np.testing.assert_allclose(panel.X.T @ (weights * fit.resid) / scale, 0.0, atol=1e-6)
+    if unit:
+        np.testing.assert_allclose(score.sum(axis=1) / scale, 0.0, atol=1e-6)
+    if time:
+        np.testing.assert_allclose(score.sum(axis=0) / scale, 0.0, atol=1e-6)
+    np.testing.assert_allclose(score @ fit.factors / scale, 0.0, atol=1e-6)  # loadings
+    np.testing.assert_allclose(score.T @ fit.loadings / scale, 0.0, atol=1e-6)  # factors
