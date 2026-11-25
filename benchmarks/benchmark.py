@@ -1,50 +1,71 @@
-"""Run the linear IFE Monte Carlo and write a report.
+"""Run the linear IFE Monte Carlo and write one report.
 
-Each design in ``designs.py`` is simulated ``--reps`` times. Every estimator
-fits the same draws. One run writes one folder:
-
-    results.csv   one row per design, replication, estimator, and coefficient
-    designs.csv   the settings of each design
-    run.json      reps, seed, estimators, tolerances, and package versions
-
-``report.py`` then adds ``summary.csv``, ``agreement.csv``, ``report.md``,
-and ``overview.png`` to the same folder.
+Each design in ``designs.py`` is simulated ``--reps`` times, and every
+estimator fits the same draws. Designs run in parallel. A fit stops after
+``--max-iter`` iterations; the report counts the fits that did not converge
+instead of waiting for them. The run also checks choosing R, factor bands,
+and imputation (``extras.py``). It writes one file:
+``benchmarks/output/report.md``.
 
 Examples
 --------
+uv run python benchmarks/benchmark.py                        # standard suite
+uv run python benchmarks/benchmark.py --suite smoke --reps 20 --extras-reps 0
+uv run python benchmarks/benchmark.py --design miss20_unit twoway_fe --reps 100
 uv run python benchmarks/benchmark.py --list
-uv run python benchmarks/benchmark.py --suite smoke --reps 20
-uv run python benchmarks/benchmark.py --suite core --reps 100
-uv run python benchmarks/benchmark.py --design miss20_unit twoway_fe --reps 200
 """
 
 from __future__ import annotations
 
 import argparse
-import json
+import dataclasses
+import os
 import platform
 import shutil
 import subprocess
 import tempfile
 import time
+import warnings
 from collections.abc import Callable, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from designs import DESIGNS, SUITES, Design
-from dgp import SimulatedPanel
+from dgp import LinearIFEDGP, SimulatedPanel
+from extras import STUDIES
 from report import write_report
 
 import pyife
-from pyife import LinearIFE
+from pyife import IFEResults, LinearIFE, PanelData
 
 R_SCRIPT = Path(__file__).resolve().parent / "r" / "fit_linear_ife.R"
-R_PACKAGES = ("xtife", "fect")
-ESTIMATORS = ("linear_ife", *R_PACKAGES)
-DEFAULT_OUT = Path(__file__).resolve().parent / "output"
+DEFAULT_OUT = Path(__file__).resolve().parent / "output" / "report.md"
+
+# LinearIFE settings of each Python estimator, on top of the design's rank and
+# additive effects.
+PYTHON_ESTIMATORS: dict[str, dict[str, Any]] = {
+    "linear_ife": {"cov_type": "nonrobust"},
+    "linear_ife_bc": {"bias_correction": "analytic", "cov_type": "HC1"},
+    "linear_ife_jk": {"bias_correction": "jackknife", "cov_type": "HC1"},
+    "linear_ife_dyn": {"bias_correction": "dynamic", "bias_lags": 1, "cov_type": "HC1"},
+    "linear_ife_unweighted": {"unweighted": True},
+}
+# Covariance variants: linear_ife's fit with other standard errors, no refit.
+COV_VARIANTS: dict[str, tuple[str, dict[str, Any]]] = {
+    "linear_ife_hc1": ("HC1", {}),
+    "linear_ife_cluster": ("cluster", {}),
+    "linear_ife_boot": ("bootstrap", {"reps": 99}),
+}
+# R estimator -> package that provides it.
+R_ESTIMATORS = {"xtife": "xtife", "xtife_bc": "xtife", "fect": "fect"}
+ESTIMATORS = (*PYTHON_ESTIMATORS, *COV_VARIANTS, *R_ESTIMATORS)
+# The bootstrap refits 99 times per draw, so it runs only when asked for.
+DEFAULT_ESTIMATORS = tuple(name for name in ESTIMATORS if name != "linear_ife_boot")
 RESULT_COLUMNS = [
     "design",
     "rep",
@@ -81,43 +102,86 @@ def _failure(message: str) -> Estimate:
 # ----------------------------------------------------------------------
 # Python estimators: one draw at a time
 # ----------------------------------------------------------------------
-def fit_linear_ife(world: SimulatedPanel, tol: float, max_iter: int) -> Estimate:
-    """``LinearIFE(method="ls")`` with the draw's rank and additive effects."""
+def applies(name: str, dgp: LinearIFEDGP) -> bool:
+    """Whether estimator ``name`` has something to show on ``dgp``.
+
+    The analytic corrections and the R packages take no weights, dropping
+    the weights matters only when there are some, and the dynamic
+    correction is for a lagged outcome.
+    """
+    weighted = dgp.cell_hetero > 0
+    if name in R_ESTIMATORS:
+        return not weighted
+    if name == "linear_ife_unweighted":
+        return weighted
+    if name == "linear_ife_dyn":
+        return dgp.lag_y != 0 and not weighted
+    if name == "linear_ife_bc":
+        return not weighted
+    return True
+
+
+def fit_linear_ife(
+    world: SimulatedPanel, name: str, tol: float, max_iter: int
+) -> tuple[Estimate, IFEResults | None]:
+    """Fit ``LinearIFE`` with the settings of estimator ``name``.
+
+    The draw's seed seeds the bootstrap, so a rerun repeats it. The setting
+    ``unweighted`` drops the panel's weight column first.
+    """
+    settings = dict(PYTHON_ESTIMATORS[name])
+    panel = world.panel
+    if settings.pop("unweighted", False) and panel.weights is not None:
+        panel = PanelData(panel.frame, dataclasses.replace(panel.spec, weights=None))
     estimator = LinearIFE(
         n_factors=world.dgp.r,
         additive_unit_fe=world.dgp.additive_unit_fe,
         additive_time_fe=world.dgp.additive_time_fe,
         tol=tol,
         max_iter=max_iter,
+        random_state=world.seed,
+        **settings,
     )
     started = time.perf_counter()
     try:
-        result = estimator.fit(world.panel)
-    except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
-        return _failure(str(exc))
-    seconds = time.perf_counter() - started
-    se = None if result.cov_params is None else np.sqrt(np.diag(result.cov_params))
-    return Estimate(
-        beta_hat=np.asarray(result.params, dtype=float),
-        se=se,
+        result = estimator.fit(panel)
+    except (ValueError, RuntimeError, NotImplementedError, np.linalg.LinAlgError) as exc:
+        return _failure(str(exc)), None
+    estimate = Estimate(
+        beta_hat=result.params.to_numpy(),
+        se=_bse(result),
         converged=bool(result.fit_meta["converged"]),
         n_iter=float(result.fit_meta["n_iter"]),
-        seconds=seconds,
+        seconds=time.perf_counter() - started,
+    )
+    return estimate, result
+
+
+def cov_variant(base: tuple[Estimate, IFEResults | None], name: str) -> Estimate:
+    """``linear_ife``'s fit with the standard errors of variant ``name``."""
+    estimate, result = base
+    if result is None:
+        return estimate
+    cov_type, cov_kwds = COV_VARIANTS[name]
+    started = time.perf_counter()
+    try:
+        se = _bse(result.get_robustcov_results(cov_type, **cov_kwds))
+    except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+        return _failure(str(exc))
+    return dataclasses.replace(
+        estimate, se=se, seconds=estimate.seconds + time.perf_counter() - started
     )
 
 
-PYTHON_ESTIMATORS: dict[str, Callable[[SimulatedPanel, float, int], Estimate]] = {
-    "linear_ife": fit_linear_ife,
-}
+def _bse(result: IFEResults) -> np.ndarray | None:
+    return None if result.cov is None else result.bse.to_numpy()
 
 
 # ----------------------------------------------------------------------
 # R estimators: every draw of a design in one Rscript call
 # ----------------------------------------------------------------------
-def fit_r(
-    package: str, worlds: Sequence[SimulatedPanel], tol: float, max_iter: int
-) -> list[Estimate]:
-    """Fit all draws of one design with one R package."""
+def fit_r(name: str, worlds: Sequence[SimulatedPanel], tol: float, max_iter: int) -> list[Estimate]:
+    """Fit all draws of one design with the R estimator ``name``."""
     if shutil.which("Rscript") is None:
         return [_failure("Rscript not found")] * len(worlds)
     first = worlds[0]
@@ -134,7 +198,7 @@ def fit_r(
         command = [
             "Rscript",
             str(R_SCRIPT),
-            "--package", package,
+            "--estimator", name,
             "--data", str(data_path),
             "--out", str(out_path),
             "--unit", spec.unit,
@@ -149,7 +213,7 @@ def fit_r(
         completed = subprocess.run(command, capture_output=True, text=True, check=False)
         if completed.returncode != 0 or not out_path.exists():
             lines = [line for line in completed.stderr.splitlines() if line.strip()]
-            return [_failure(lines[-1] if lines else f"{package} failed")] * len(worlds)
+            return [_failure(lines[-1] if lines else f"{name} failed")] * len(worlds)
         fits = pd.read_csv(out_path, dtype={"message": str})
     fits["message"] = fits["message"].fillna("")
 
@@ -159,7 +223,7 @@ def fit_r(
         message = str(rows["message"].iloc[0]) if rows["message"].notna().all() else ""
         beta_hat = rows["beta_hat"].to_numpy(dtype=float)
         if not np.isfinite(beta_hat).all():
-            estimates.append(_failure(message or f"{package} returned no coefficients"))
+            estimates.append(_failure(message or f"{name} returned no coefficients"))
             continue
         se = rows["se"].to_numpy(dtype=float)
         estimates.append(
@@ -219,42 +283,98 @@ def result_rows(world: SimulatedPanel, rep: int, estimator: str, fit: Estimate) 
 
 def run_design(
     design: Design,
-    *,
     reps: int,
     seed: int,
     estimators: Sequence[str],
     tol: float,
     max_iter: int,
-) -> tuple[list[dict], dict[str, float]]:
-    """Simulate one design and fit every estimator.
-
-    Returns
-    -------
-    rows : list of dict
-        Result records.
-    elapsed : dict
-        Wall-clock seconds per estimator, for the progress line.
-    """
+) -> list[dict]:
+    """Simulate one design and fit every estimator that applies; return the records."""
     worlds = [design.dgp.simulate(seed + rep) for rep in range(reps)]
+    names = [name for name in estimators if applies(name, design.dgp)]
+    base = []
+    if "linear_ife" in names or set(names) & set(COV_VARIANTS):
+        base = [fit_linear_ife(world, "linear_ife", tol, max_iter) for world in worlds]
     rows: list[dict] = []
-    elapsed: dict[str, float] = {}
-    for name in estimators:
-        started = time.perf_counter()
-        if name in PYTHON_ESTIMATORS:
-            fits = [PYTHON_ESTIMATORS[name](world, tol, max_iter) for world in worlds]
+    for name in names:
+        if name == "linear_ife":
+            fits = [estimate for estimate, _ in base]
+        elif name in COV_VARIANTS:
+            fits = [cov_variant(fit, name) for fit in base]
+        elif name in PYTHON_ESTIMATORS:
+            fits = [fit_linear_ife(world, name, tol, max_iter)[0] for world in worlds]
         else:
             fits = fit_r(name, worlds, tol, max_iter)
-        elapsed[name] = time.perf_counter() - started
         for rep, (world, fit) in enumerate(zip(worlds, fits, strict=True)):
             rows.extend(result_rows(world, rep, name, fit))
-    return rows, elapsed
+    return rows
+
+
+def fit_groups(estimators: Sequence[str]) -> list[list[str]]:
+    """Estimators that run as one task: ``linear_ife`` with its covariance variants, the rest alone.
+
+    The slow ones come first, so they start first: the jackknife refits
+    four half panels, and R pays its startup per task.
+    """
+    shared = [name for name in estimators if name == "linear_ife" or name in COV_VARIANTS]
+    groups = [[name] for name in estimators if name not in shared]
+    groups.sort(key=lambda group: (group[0] != "linear_ife_jk", group[0] not in R_ESTIMATORS))
+    return groups + [shared] if shared else groups
+
+
+def run_tasks(tasks: Sequence[tuple[str, Callable, tuple]], jobs: int) -> list[Any]:
+    """Run ``(label, function, args)`` tasks on ``jobs`` processes; results in task order.
+
+    Fits that hit ``max_iter`` warn; the warnings are silenced here because
+    the report counts them.
+    """
+    started = time.perf_counter()
+    outputs: list[Any] = [None] * len(tasks)
+
+    def done(index: int) -> None:
+        print(f"{time.perf_counter() - started:6.1f}s  {tasks[index][0]}", flush=True)
+
+    if jobs <= 1:
+        for index, (_, function, args) in enumerate(tasks):
+            outputs[index] = _quiet(function, args)
+            done(index)
+        return outputs
+    # One BLAS thread per process: the matrices are small, and cores are shared.
+    for name in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        os.environ.setdefault(name, "1")
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(_quiet, function, args): index
+            for index, (_, function, args) in enumerate(tasks)
+        }
+        for future in as_completed(futures):
+            index = futures[future]
+            outputs[index] = future.result()
+            done(index)
+    return outputs
+
+
+def _quiet(function: Callable, args: tuple) -> Any:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return function(*args)
 
 
 def design_table(designs: Sequence[Design]) -> pd.DataFrame:
-    """Return the settings of each design, one row per design."""
+    """Return the settings of each design, one row per design.
+
+    ``t`` and ``k`` are what the estimators see: a lagged outcome drops the
+    first period and adds the regressor ``ylag``.
+    """
     records = []
     for design in designs:
         dgp = design.dgp
+        lagged = int(dgp.lag_y != 0)
         effects = []
         if dgp.additive_unit_fe:
             effects.append("unit")
@@ -264,11 +384,19 @@ def design_table(designs: Sequence[Design]) -> pd.DataFrame:
             {
                 "design": design.name,
                 "n": dgp.n,
-                "t": dgp.t,
+                "t": dgp.t - lagged,
                 "r": dgp.r,
-                "k": len(dgp.beta),
+                "k": len(dgp.beta) + lagged,
                 "x_loading": dgp.x_loading,
+                "x_unit_loading": dgp.x_unit_loading,
+                "x_time_loading": dgp.x_time_loading,
                 "sigma": dgp.sigma,
+                "hetero_unit": dgp.hetero_unit,
+                "hetero_time": dgp.hetero_time,
+                "ar1": dgp.ar1,
+                "cell_hetero": dgp.cell_hetero,
+                "lag_y": dgp.lag_y,
+                "missing_on_shock": dgp.missing_on_shock,
                 "missing_rate": dgp.missing_rate,
                 "effects": "+".join(effects) or "none",
                 "note": design.note,
@@ -283,17 +411,19 @@ def run(
     reps: int,
     seed: int,
     estimators: Sequence[str],
-    out: Path,
+    out: Path = DEFAULT_OUT,
     tol: float = 1e-8,
-    max_iter: int = 1000,
-    make_report: bool = True,
+    max_iter: int = 200,
+    extras_reps: int = 0,
+    jobs: int = 1,
 ) -> pd.DataFrame:
-    """Run every design, write the run folder, and optionally the report.
+    """Run every design and the extra studies, then write the report to ``out``.
 
     Returns
     -------
     pandas.DataFrame
-        The results table.
+        The results table, one row per design, replication, estimator, and
+        coefficient.
     """
     unknown = [name for name in estimators if name not in ESTIMATORS]
     if unknown:
@@ -301,20 +431,29 @@ def run(
     if reps < 2:
         raise ValueError("reps must be >= 2")
 
-    out.mkdir(parents=True, exist_ok=True)
-    rows: list[dict] = []
-    width = max(len(design.name) for design in designs)
-    for index, design in enumerate(designs, start=1):
-        design_rows, elapsed = run_design(
-            design, reps=reps, seed=seed, estimators=estimators, tol=tol, max_iter=max_iter
-        )
-        rows.extend(design_rows)
-        timing = "  ".join(f"{name} {seconds:5.1f}s" for name, seconds in elapsed.items())
-        print(f"[{index:>2}/{len(designs)}] {design.name:<{width}}  {timing}", flush=True)
+    started = time.perf_counter()
+    tasks = [
+        (f"{design.name} {group[0]}", run_design, (design, reps, seed, group, tol, max_iter))
+        for group in fit_groups(estimators)
+        for design in designs
+    ]
+    n_fits = len(tasks)
+    if extras_reps:
+        tasks += [
+            (f"{study.__name__} {name}", study, (name, extras_reps, seed, max_iter))
+            for _, study, names in STUDIES
+            for name in names
+        ]
+    outputs = run_tasks(tasks, jobs)
 
+    rows = [row for output in outputs[:n_fits] for row in output]
     results = pd.DataFrame(rows, columns=RESULT_COLUMNS)
-    results.to_csv(out / "results.csv", index=False)
-    design_table(designs).to_csv(out / "designs.csv", index=False)
+    extra, position = [], n_fits
+    if extras_reps:
+        for title, _, names in STUDIES:
+            table = pd.DataFrame(outputs[position : position + len(names)])
+            extra.append((f"{title} ({extras_reps} draws)", table))
+            position += len(names)
     meta = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "reps": reps,
@@ -322,17 +461,18 @@ def run(
         "estimators": list(estimators),
         "tol": tol,
         "max_iter": max_iter,
+        "jobs": jobs,
+        "seconds": time.perf_counter() - started,
         "versions": {
             "python": platform.python_version(),
             "pyife": pyife.__version__,
             "numpy": np.__version__,
-            **r_versions([name for name in estimators if name in R_PACKAGES]),
+            **r_versions(
+                sorted({R_ESTIMATORS[name] for name in estimators if name in R_ESTIMATORS})
+            ),
         },
     }
-    (out / "run.json").write_text(json.dumps(meta, indent=2) + "\n")
-    print(f"\nwrote {out}")
-    if make_report:
-        write_report(out)
+    write_report(results, design_table(designs), meta, out, extra)
     return results
 
 
@@ -348,19 +488,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     choice.add_argument("--suite", choices=sorted(SUITES), help="Named group of designs")
     choice.add_argument("--design", nargs="+", choices=sorted(DESIGNS), help="Designs to run")
     choice.add_argument("--list", action="store_true", help="List designs and suites, then exit")
-    parser.add_argument("--reps", type=int, default=100)
+    parser.add_argument("--reps", type=int, default=50)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--estimators",
-        default=",".join(ESTIMATORS),
-        help=f"Comma-separated subset of {', '.join(ESTIMATORS)}",
+        default=",".join(DEFAULT_ESTIMATORS),
+        help=f"Comma-separated subset of {', '.join(ESTIMATORS)}. Default: all but linear_ife_boot",
     )
     parser.add_argument("--tol", type=float, default=1e-8)
-    parser.add_argument("--max-iter", type=int, default=1000)
+    parser.add_argument("--max-iter", type=int, default=200)
     parser.add_argument(
-        "--out", type=Path, help="Run folder. Default: benchmarks/output/<suite or 'custom'>"
+        "--extras-reps", type=int, default=20, help="Draws per extra study; 0 skips them"
     )
-    parser.add_argument("--no-report", action="store_true")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Report path")
     return parser.parse_args(argv)
 
 
@@ -379,21 +520,23 @@ def main(argv: list[str] | None = None) -> None:
     if args.list:
         print_designs()
         return
-    if args.design:
-        names, label = args.design, "custom"
-    else:
-        label = args.suite or "core"
-        names = SUITES[label]
+    names = args.design or SUITES[args.suite or "standard"]
     estimators = [name.strip() for name in args.estimators.split(",") if name.strip()]
+    unknown = [name for name in estimators if name not in ESTIMATORS]
+    if unknown:
+        raise SystemExit(
+            f"Unknown estimators: {', '.join(unknown)}. Choose from {', '.join(ESTIMATORS)}."
+        )
     run(
         [DESIGNS[name] for name in names],
         reps=args.reps,
         seed=args.seed,
         estimators=estimators,
-        out=args.out or DEFAULT_OUT / label,
+        out=args.out,
         tol=args.tol,
         max_iter=args.max_iter,
-        make_report=not args.no_report,
+        extras_reps=args.extras_reps,
+        jobs=args.jobs,
     )
 
 

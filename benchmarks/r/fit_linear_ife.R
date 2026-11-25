@@ -1,7 +1,7 @@
-# Fit every replication of one design with one R package. Write a CSV.
+# Fit every replication of one design with one R estimator. Write a CSV.
 #
 # Usage:
-#   Rscript fit_linear_ife.R --package xtife|fect --data panels.csv --out fits.csv \
+#   Rscript fit_linear_ife.R --estimator xtife|xtife_bc|fect --data panels.csv --out fits.csv \
 #     --unit i --time t --outcome y --covariates x1,x2 \
 #     --r 2 --force none --tol 1e-8 --max-iter 1000
 #
@@ -11,9 +11,10 @@
 #
 # seconds is the fit only; reading data and loading the package are excluded.
 # xtife returns the raw least-squares coefficient (bias_corr = FALSE) and its
-# homoskedastic standard error. Complete panels use ife(); panels with missing
-# cells use ife_unbalanced(). fect::interFE picks its own unbalanced path and
-# returns the point estimate only.
+# homoskedastic standard error. xtife_bc returns the bias-corrected coefficient
+# (bias_corr = TRUE) and the robust (HC1) standard error. Complete panels use
+# ife(); panels with missing cells use ife_unbalanced(). fect::interFE picks
+# its own unbalanced path and returns the point estimate only.
 
 options(warn = 1)
 
@@ -56,9 +57,11 @@ as_named_numeric <- function(value, covariates) {
 }
 
 fit_xtife <- function(sub, formula, index, opt, balanced) {
+  bias_corr <- opt$estimator == "xtife_bc"
   common <- list(
     formula = formula, data = sub, index = index, r = opt$r, force = opt$force,
-    se = "standard", bias_corr = FALSE, tol = opt$tol, max_iter = opt$max_iter
+    se = if (bias_corr) "robust" else "standard", bias_corr = bias_corr,
+    tol = opt$tol, max_iter = opt$max_iter
   )
   fit <- if (balanced) {
     do.call(xtife::ife, c(common, method = "static"))
@@ -73,31 +76,39 @@ fit_fect <- function(sub, formula, index, opt, balanced) {
     formula = formula, data = sub, index = index, r = opt$r, force = opt$force,
     se = FALSE, tol = opt$tol, max_iteration = opt$max_iter
   )
+  # fect returns its iteration count but no convergence flag: it stopped
+  # early exactly when the count is below the cap.
+  n_iter <- first_present(fit, c("niter", "n_iter"))
   converged <- fit[["converged"]]
+  if (is.null(converged)) {
+    converged <- !is.null(n_iter) && n_iter < opt$max_iter
+  }
   list(
     beta = first_present(fit, c("beta", "coef")),
     se = NULL,
-    n_iter = first_present(fit, c("niter", "n_iter")),
-    converged = if (is.null(converged)) TRUE else converged
+    n_iter = n_iter,
+    converged = converged
   )
 }
 
 opt <- parse_args(commandArgs(trailingOnly = TRUE))
 required <- c(
-  "package", "data", "out", "unit", "time", "outcome",
+  "estimator", "data", "out", "unit", "time", "outcome",
   "covariates", "r", "force", "tol", "max-iter"
 )
 missing <- setdiff(required, names(opt))
 if (length(missing) > 0L) {
   stop("Missing arguments: ", paste(missing, collapse = ", "))
 }
-if (!opt$package %in% c("xtife", "fect")) {
-  stop("package must be xtife or fect")
+packages <- c(xtife = "xtife", xtife_bc = "xtife", fect = "fect")
+if (!opt$estimator %in% names(packages)) {
+  stop("estimator must be one of: ", paste(names(packages), collapse = ", "))
 }
-if (!requireNamespace(opt$package, quietly = TRUE)) {
-  stop("R package '", opt$package, "' is not installed")
+package <- packages[[opt$estimator]]
+if (!requireNamespace(package, quietly = TRUE)) {
+  stop("R package '", package, "' is not installed")
 }
-suppressPackageStartupMessages(loadNamespace(opt$package))
+suppressPackageStartupMessages(loadNamespace(package))
 
 opt$r <- as.integer(opt$r)
 opt$tol <- as.numeric(opt$tol)
@@ -105,7 +116,7 @@ opt$max_iter <- as.integer(opt[["max-iter"]])
 covariates <- strsplit(opt$covariates, ",", fixed = TRUE)[[1]]
 formula <- stats::as.formula(paste(opt$outcome, "~", paste(covariates, collapse = " + ")))
 index <- c(opt$unit, opt$time)
-fit_one <- if (opt$package == "xtife") fit_xtife else fit_fect
+fit_one <- if (package == "xtife") fit_xtife else fit_fect
 
 panels <- utils::read.csv(opt$data, stringsAsFactors = FALSE)
 rows <- list()

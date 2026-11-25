@@ -3,10 +3,18 @@
 One draw follows
 
     lambda_i ~ N(0, I_R),   f_t ~ N(0, I_R)
-    eta_it ~ N(0, I_K),     epsilon_it ~ N(0, sigma^2)
+    e_it ~ N(0, I_K),       v_it ~ N(0, 1)
 
-    X_it = x_loading * (lambda_i' f_t) + eta_it
+    X_it = x_loading * (lambda_i' f_t)
+           + x_unit_loading * sum_r lambda_ir + x_time_loading * sum_r f_tr + eta_it
     Y_it = X_it' beta + alpha_i + gamma_t + lambda_i' f_t + epsilon_it
+
+    epsilon_it = sigma * s_i * g_t * u_it
+    s_i = exp(hetero_unit * lambda_i1 / 2),   g_t = exp(hetero_time * f_t1 / 2)
+
+``eta_it`` and ``u_it`` are AR(1) over time within a unit with coefficient
+``ar1`` and a stationary start, built from the shocks ``e_it`` and ``v_it``
+and scaled so that each has variance 1. At ``ar1 = 0`` they equal the shocks.
 
 ``alpha_i`` and ``gamma_t`` are standard normal when the matching flag is set,
 and zero otherwise. Those flags add the additive effects beside the ``R``
@@ -18,6 +26,29 @@ factors and ordinary least squares is consistent for ``beta``. ``missing_rate``
 drops that share of cells at random. Every unit and every time keeps at least
 one cell, so ``N`` and ``T`` stay the design dimensions. There is no extra
 intercept in the outcome equation.
+
+The other knobs target the inference (Bai 2009, §7). ``x_time_loading``
+with ``hetero_unit`` gives the cross-section bias ``B / N``: ``X`` then
+loads on ``f_t``, and the noise variance rises with ``lambda_i1``.
+``x_unit_loading`` with ``hetero_time`` gives the time bias ``C / T``.
+``ar1`` makes ``X`` and the noise serially correlated, so standard errors
+must cluster by unit.
+
+Three knobs target the newer features:
+
+- ``cell_hetero``: each cell's noise is scaled by ``h_it = exp(cell_hetero ·
+  z_it / 2)`` with ``z_it ~ N(0, 1)``, and the panel carries the precision
+  weights ``w = 1 / h_it²``, so weighted least squares is efficient.
+- ``lag_y``: ``Y_it = lag_y · Y_i,t-1 + (the equation above)``, with the
+  lagged outcome as the first regressor ``ylag``. The first period only
+  supplies the lag, so the panel has ``t - 1`` periods. ``ylag`` is
+  predetermined, not strictly exogenous (Moon & Weidner 2017).
+- ``missing_on_shock``: a cell is dropped with probability
+  ``2 · missing_rate · Φ(-missing_on_shock · u_it)``, so bad shocks go
+  missing more often: missing not at random.
+
+Every knob defaults to zero, adds no random draws, and leaves the default
+draw unchanged.
 """
 
 from __future__ import annotations
@@ -27,6 +58,37 @@ from dataclasses import dataclass
 import numpy as np
 
 from pyife import PanelData
+
+
+def _ar1(shocks: np.ndarray, rho: float) -> np.ndarray:
+    """Stationary AR(1) along axis 1 with unit variance, from standard normal shocks."""
+    if rho == 0.0:
+        return shocks
+    series = shocks.copy()
+    scale = np.sqrt(1.0 - rho**2)
+    for time in range(1, shocks.shape[1]):
+        series[:, time] = rho * series[:, time - 1] + scale * shocks[:, time]
+    return series
+
+
+def _accumulate(static: np.ndarray, rho: float) -> np.ndarray:
+    """``Y_t = rho · Y_{t-1} + static_t`` along axis 1, from ``Y_{-1} = 0``."""
+    outcome = static.copy()
+    for time in range(1, static.shape[1]):
+        outcome[:, time] += rho * outcome[:, time - 1]
+    return outcome
+
+
+def _shock_mask(
+    rng: np.random.Generator, noise: np.ndarray, rate: float, strength: float
+) -> np.ndarray:
+    """Drop cells with probability ``2 · rate · Φ(-strength · noise)``: bad shocks go missing."""
+    from scipy.stats import norm
+
+    mask = rng.random(noise.shape) >= 2 * rate * norm.cdf(-strength * noise)
+    mask[:, rng.integers(0, noise.shape[1])] = True  # every unit keeps a cell
+    mask[rng.integers(0, noise.shape[0]), :] = True  # every period keeps a cell
+    return mask
 
 
 def _observed_mask(rng: np.random.Generator, n: int, t: int, missing_rate: float) -> np.ndarray:
@@ -52,7 +114,15 @@ class LinearIFEDGP:
     r: int
     beta: tuple[float, ...]
     x_loading: float = 1.0
+    x_unit_loading: float = 0.0
+    x_time_loading: float = 0.0
     sigma: float = 1.0
+    hetero_unit: float = 0.0
+    hetero_time: float = 0.0
+    ar1: float = 0.0
+    cell_hetero: float = 0.0
+    lag_y: float = 0.0
+    missing_on_shock: float = 0.0
     additive_unit_fe: bool = False
     additive_time_fe: bool = False
     missing_rate: float = 0.0
@@ -69,6 +139,14 @@ class LinearIFEDGP:
             raise ValueError("sigma must be positive")
         if not 0.0 <= self.missing_rate < 1.0:
             raise ValueError("missing_rate must be in [0, 1)")
+        if not -1.0 < self.ar1 < 1.0:
+            raise ValueError("ar1 must be in (-1, 1)")
+        if not -1.0 < self.lag_y < 1.0:
+            raise ValueError("lag_y must be in (-1, 1)")
+        if self.missing_on_shock and not 0.0 < self.missing_rate <= 0.5:
+            raise ValueError("missing_on_shock needs missing_rate in (0, 0.5]")
+        if self.r == 0 and (self.hetero_unit or self.hetero_time):
+            raise ValueError("hetero_unit and hetero_time scale by the first factor; need r >= 1")
 
     def simulate(self, seed: int) -> SimulatedPanel:
         """Draw one panel and the quantities that generated it."""
@@ -82,10 +160,28 @@ class LinearIFEDGP:
 
         unit_fe = rng.normal(size=self.n) if self.additive_unit_fe else np.zeros(self.n)
         time_fe = rng.normal(size=self.t) if self.additive_time_fe else np.zeros(self.t)
-        eta = rng.normal(size=(self.n, self.t, k))
-        epsilon = rng.normal(scale=self.sigma, size=(self.n, self.t))
+        eta = _ar1(rng.normal(size=(self.n, self.t, k)), self.ar1)
+        noise = _ar1(rng.normal(size=(self.n, self.t)), self.ar1)
 
-        covariates = self.x_loading * interactive[:, :, None] + eta
+        unit_scale = np.ones(self.n)
+        if self.hetero_unit:
+            unit_scale = np.exp(self.hetero_unit * loadings[:, 0] / 2)
+        time_scale = np.ones(self.t)
+        if self.hetero_time:
+            time_scale = np.exp(self.hetero_time * factors[:, 0] / 2)
+        epsilon = self.sigma * unit_scale[:, None] * time_scale[None, :] * noise
+
+        covariates = (
+            self.x_loading * interactive[:, :, None]
+            + self.x_unit_loading * loadings.sum(axis=1)[:, None, None]
+            + self.x_time_loading * factors.sum(axis=1)[None, :, None]
+            + eta
+        )
+        weights = None
+        if self.cell_hetero:
+            cell_scale = np.exp(self.cell_hetero * rng.normal(size=(self.n, self.t)) / 2)
+            epsilon = epsilon * cell_scale
+            weights = cell_scale**-2
         outcome = (
             np.einsum("ntk,k->nt", covariates, beta)
             + unit_fe[:, None]
@@ -95,7 +191,18 @@ class LinearIFEDGP:
         )
 
         covariate_names = tuple(f"x{j}" for j in range(1, k + 1))
-        observed = _observed_mask(rng, self.n, self.t, self.missing_rate)
+        if self.lag_y:
+            outcome = _accumulate(outcome, self.lag_y)
+            lagged = np.concatenate([np.zeros((self.n, 1)), outcome[:, :-1]], axis=1)
+            covariates = np.concatenate([lagged[:, :, None], covariates], axis=2)
+            covariate_names = ("ylag", *covariate_names)
+            beta = np.r_[self.lag_y, beta]
+        if self.missing_on_shock:
+            observed = _shock_mask(rng, noise, self.missing_rate, self.missing_on_shock)
+        else:
+            observed = _observed_mask(rng, self.n, self.t, self.missing_rate)
+        if self.lag_y:
+            observed[:, 0] = False  # the first period only supplies the lag
         unit_index, time_index = np.where(observed)
         frame = {
             "i": unit_index,
@@ -104,6 +211,8 @@ class LinearIFEDGP:
         }
         for j, name in enumerate(covariate_names):
             frame[name] = covariates[unit_index, time_index, j]
+        if weights is not None:
+            frame["w"] = weights[unit_index, time_index]
 
         panel = PanelData.from_long(
             frame,
@@ -111,15 +220,19 @@ class LinearIFEDGP:
             time="t",
             outcome="y",
             covariates=covariate_names,
+            weights=None if weights is None else "w",
         )
+        first = 1 if self.lag_y else 0
         return SimulatedPanel(
             panel=panel,
+            covariates=covariates[:, first:],
+            signal=(outcome - epsilon)[:, first:],
             beta=beta,
             loadings=loadings,
             factors=factors,
             unit_fe=unit_fe,
             time_fe=time_fe,
-            epsilon=epsilon,
+            epsilon=epsilon[:, first:],
             dgp=self,
             seed=seed,
         )
@@ -127,9 +240,15 @@ class LinearIFEDGP:
 
 @dataclass
 class SimulatedPanel:
-    """One draw from :class:`LinearIFEDGP`, including the ground truth."""
+    """One draw from :class:`LinearIFEDGP`, including the ground truth.
+
+    ``covariates`` ``(N, T', K)`` and ``signal`` ``(N, T')`` cover every cell
+    of the panel's periods, observed or not; ``signal`` is ``Y - ε``.
+    """
 
     panel: PanelData
+    covariates: np.ndarray
+    signal: np.ndarray
     beta: np.ndarray
     loadings: np.ndarray
     factors: np.ndarray
@@ -141,7 +260,7 @@ class SimulatedPanel:
 
     @property
     def covariate_names(self) -> tuple[str, ...]:
-        """Covariate column names, ``x1 .. xK``."""
+        """Covariate column names: ``ylag`` first with a lagged outcome, then ``x1 .. xK``."""
         return tuple(self.panel.spec.covariates)
 
     def force(self) -> str:
@@ -155,8 +274,3 @@ class SimulatedPanel:
         if time:
             return "time"
         return "none"
-
-
-if __name__ == "__main__":
-    world = LinearIFEDGP(n=100, t=240, r=1, beta=(1.0,), x_loading=1.0).simulate(0)
-    print(world.panel.summary())
