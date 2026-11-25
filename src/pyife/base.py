@@ -112,11 +112,15 @@ class IFEEstimator(ABC):
         """Observations minus every estimated parameter.
 
         One per slope, ``R(N+T-R)`` for the factors, one for the level, and
-        ``N-1`` / ``T-1`` for unit / time effects.
+        ``N-1`` / ``T-1`` for unit / time effects. Unit effects take the mean
+        of each factor (``ι'F = 0``) and time effects the mean of each loading
+        (``ι'Λ = 0``), so each gives ``R`` back. This is the dimension of the
+        space ``Z`` is projected off (``docs/linear_ife.md`` §4.1).
         """
         n_units, n_times, r = panel.n_units, panel.n_times, self.n_factors
-        level = int(self.intercept or self.additive_unit_fe or self.additive_time_fe)
-        additive = (n_units - 1) * self.additive_unit_fe + (n_times - 1) * self.additive_time_fe
+        unit, time = self.additive_unit_fe, self.additive_time_fe
+        level = int(self.intercept or unit or time)
+        additive = (n_units - 1 - r) * unit + (n_times - 1 - r) * time
         return panel.n_obs - panel.n_covariates - r * (n_units + n_times - r) - level - additive
 
     def clone(self, **changes: Any) -> IFEEstimator:

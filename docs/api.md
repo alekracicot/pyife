@@ -116,7 +116,8 @@ LinearIFE(
 
 - `fit(panel) -> IFEResults`. Also stored on `results_`. A panel with a
   weight column gives weighted least squares. Hitting `max_iter` emits
-  `pyife.ConvergenceWarning`.
+  `pyife.ConvergenceWarning`. A covariate that is collinear with the others,
+  or constant within the additive effects, raises `ValueError`.
 - `predict(data=None)` predicts from the last fit.
 - `scores_and_bread(results)` returns the per-observation scores and the
   bread that every covariance is built from.

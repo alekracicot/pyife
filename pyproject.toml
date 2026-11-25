@@ -45,6 +45,7 @@ plot = ["matplotlib>=3.8"]
 
 [dependency-groups]
 dev = [
+    "ipykernel>=7.3.0",
     "matplotlib>=3.8",
     "pytest>=7.0",
     "pytest-cov>=4.0",

@@ -140,7 +140,14 @@ class LinearIFE(IFEEstimator):
         """Fit the model on ``panel``.
 
         A weight column in the panel gives weighted least squares.
+
+        Raises
+        ------
+        ValueError
+            If a covariate is collinear with the others or absorbed by the
+            additive effects, so its ``β`` is not identified.
         """
+        self._check_identified(panel)
         solution = self._solve(panel)
         if not solution.converged:
             warnings.warn(
@@ -208,6 +215,39 @@ class LinearIFE(IFEEstimator):
             "time": self.additive_time_fe,
             "intercept": self.intercept,
         }
+
+    def _check_identified(self, panel: PanelData) -> None:
+        """Raise when ``X``, after the within transform, has deficient column rank.
+
+        Least squares would give such a ``β`` an arbitrary value and an
+        infinite standard error. Columns are scaled to unit norm first, so
+        the check does not depend on their units. A covariate absorbed by
+        the factors (Bai 2009, §4) is not caught here.
+        """
+        if panel.n_covariates == 0:
+            return
+        raw = np.asarray(panel.X, dtype=float)
+        unit, time = self.additive_unit_fe, self.additive_time_fe
+        within = raw
+        if self.intercept or unit or time:
+            within = np.asarray(
+                panel.demean(raw, unit=unit, time=time, intercept=True), dtype=float
+            )
+        norms = np.linalg.norm(raw, axis=0)
+        scaled = within / np.where(norms > 0, norms, 1.0)
+        names = list(panel.spec.covariates)
+        gone = np.linalg.norm(scaled, axis=0) < 1e-10
+        absorbed = [name for name, out in zip(names, gone, strict=True) if out]
+        if absorbed:
+            raise ValueError(
+                f"Covariates {absorbed} are constant within the additive effects "
+                "(or all zero), so their β is not identified. Drop them."
+            )
+        if np.linalg.svd(scaled, compute_uv=False)[-1] < 1e-10:
+            raise ValueError(
+                f"Covariates {names} are collinear after the within transform; "
+                "drop the redundant ones."
+            )
 
     def _solve(self, panel: PanelData) -> LSFit:
         """Run the solver from each start and keep the lowest (weighted) SSR."""

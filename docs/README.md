@@ -3,6 +3,7 @@
 | Page | Read it for |
 |------|-------------|
 | [api.md](api.md) | What you can call, with an example |
+| [example/divorce_kim_oka.ipynb](example/divorce_kim_oka.ipynb) | A worked study: Kim & Oka (2014) divorce reforms, from data to factors and counterfactuals |
 | [linear_ife.md](linear_ife.md) | Linear IFE least squares: model, pseudocode, standard errors, validation, references |
 | [notation.md](notation.md) | Symbols and how they map to the papers |
 | [../benchmarks/README.md](../benchmarks/README.md) | Monte Carlo against the truth and R (`xtife`, `fect`) |

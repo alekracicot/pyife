@@ -82,3 +82,17 @@ def test_summary_columns_line_up() -> None:
     values = row.split()[1:]
     assert header.index("coef") + len("coef") == row.index(values[0]) + len(values[0])
     assert header.rstrip().endswith("P>|z|") and len(header.rstrip()) == len(row.rstrip())
+
+
+def test_covariates_absorbed_or_collinear_are_rejected() -> None:
+    panel, _ = ife_panel(0, beta=(1.0, 0.5))
+    frame = panel.frame.assign(x2=panel.frame["i"] * 0.3, x3=2 * panel.frame["x1"])
+
+    def panel_with(covariates: list[str]) -> PanelData:
+        return PanelData.from_long(frame, unit="i", time="t", outcome="y", covariates=covariates)
+
+    with pytest.raises(ValueError, match=r"\['x2'\] are constant"):
+        LinearIFE(1, additive_unit_fe=True).fit(panel_with(["x1", "x2"]))
+    with pytest.raises(ValueError, match="collinear"):
+        LinearIFE(1).fit(panel_with(["x1", "x3"]))
+    LinearIFE(1, cov_type=None).fit(panel_with(["x1", "x2"]))  # identified without unit effects

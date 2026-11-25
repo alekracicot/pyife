@@ -275,10 +275,14 @@ $\Omega$ comes from `statsmodels.stats.sandwich_covariance`; the scale uses
 the IFE degrees of freedom
 
 $$
-\mathrm{df} = n_{\text{obs}} - K - R(N+T-R) - \mathbb{1}_{\mu} - (N-1)\,\mathbb{1}_{\text{unit}} - (T-1)\,\mathbb{1}_{\text{time}},
+\mathrm{df} = n_{\text{obs}} - K - R(N+T-R) - \mathbb{1}_{\mu} - (N-1-R)\,\mathbb{1}_{\text{unit}} - (T-1-R)\,\mathbb{1}_{\text{time}},
 $$
 
-because statsmodels' own corrections assume only $K$ parameters.
+because statsmodels' own corrections assume only $K$ parameters. The count
+is the dimension of $\mathcal{T}$ in 4.1. Unit effects take the mean of each
+factor ($\iota'F = 0$) and time effects the mean of each loading
+($\iota'\Lambda = 0$), so each gives $R$ parameters back. On a balanced panel
+with both effects, $\mathrm{df} = (N-1-R)(T-1-R) - K$.
 
 | `cov_type` | `cov_kwds` | $\Omega$ | Scale |
 |------------|------------|----------|-------|

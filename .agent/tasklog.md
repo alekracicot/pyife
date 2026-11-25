@@ -13,9 +13,22 @@ noted) and are reproducible from it.
    - Evidence: coverage 0.46 and SE/SD 0.19 on `strong_x`, coverage 0.70 on
      `hetero_miss20`, and significant bias on `k2_r2`, `wide`, and
      `hetero_both`.
-   - Done when: the jackknife's coverage is within Monte Carlo error of 0.95
-     wherever the analytic correction's is, or the docs say where not to use
-     it.
+   - Diagnosis (2026-11-25): the code is right; the method needs bigger
+     half-panels. The half fits reach the lowest SSR from four starts and
+     all converge. On fresh draws the uncorrected bias does not scale like
+     `B/N + C/T` at these sizes: `strong_x` is unbiased at 40 × 40 but
+     +0.04 at 20 × 40 and 40 × 20 (SD 3.5× larger), so the jackknife
+     subtracts a bias that only the halves have. On `hetero_both`, `N · bias`
+     is −1.1 at 40, −2.0 at 80, and −2.5 at 320, so the 20-unit halves are far
+     from the leading term and show almost no extra bias. With N = T = 80 the
+     jackknife is fine on `strong_x` (coverage 0.99); on `hetero_both` the
+     bias left falls from −0.034 at 40 to −0.008 at 80 and −0.003 at 160
+     (coverage 0.73, 0.88, 0.92). The analytic correction's bias is at most
+     0.007 in size at every N. Neither `xtife` nor `fect` has this estimator;
+     `fect`'s `vartype = "jackknife"` is a leave-one-unit-out variance.
+   - Done when: the docs say the jackknife needs half-panels of about 40 or
+     more in each dimension (N, T ≥ 80), with homogeneous halves (no
+     staggered treatment), and recommend the analytic correction otherwise.
 2. **Standard errors are too small when `X` loads heavily on the factors.**
    - Evidence: on `strong_x`, SE/SD is about 0.50 and coverage 0.82–0.86 for
      every `cov_type`, bias corrected or not.
@@ -51,8 +64,12 @@ noted) and are reproducible from it.
 8. **Make cross-validation affordable.**
    - Evidence: `cv_folds=5` costs 80–300 times the information criteria per
      draw.
-   - Done when: each fold warm-starts from the full-sample fit, and CV is back
-     in the default benchmark.
+   - Evidence: on Kim & Oka's balanced divorce file (48 × 33, log rates,
+     two-way effects), the folds hit `max_iter` and the CV error is 0.07 at
+     r = 0 but 5.7 at r = 1, so CV picks r = 0 where ER picks 2. Unconverged
+     fold fits are the likely cause; not yet checked.
+   - Done when: each fold warm-starts from the full-sample fit, CV is back
+     in the default benchmark, and the divorce example's CV curve is smooth.
 
 ### Estimator and solver
 
@@ -71,6 +88,10 @@ noted) and are reproducible from it.
     - Evidence: the weighted alternating regressions converge in 22–78 sweeps
       on over-specified fits, where EM can hit `max_iter=1000` (the CV test
       warns). They need item 9 first.
+    - Evidence: in the divorce example, R = 2 on the untreated cells (46 × 33,
+      71% observed) needs 11,866 sweeps; at 1,000 its predicted effects are
+      off by up to 0.76 log points. R = 4 and R = 10 on the 99% complete
+      panel do not converge in 20,000.
     - Done when: unweighted missing-cell fits use the same path as weighted
       fits, and the benchmark shows no loss.
 11. **Store only the observed cells.**
@@ -98,8 +119,12 @@ noted) and are reproducible from it.
     - Done when: `benchmark.py --suite scale` reports time and peak memory
       against N, T, and the missing share, next to the R packages.
 15. **Reproduce a published application.**
-    - Done when: one empirical result from Bai (2009) or a later IFE paper is
-      reproduced in `docs/` from public data.
+    - Evidence: [docs/example/divorce_kim_oka.ipynb](../docs/example/divorce_kim_oka.ipynb)
+      runs Kim & Oka (2014) on their public data and finds their qualitative
+      result, but the paper's tables are not open, so no number is checked.
+    - Done when: the notebook's IFE estimates are compared with Kim & Oka's
+      published table, matching their sample (they use the interpolated
+      balanced panel).
 
 ### Methods
 
@@ -111,6 +136,30 @@ noted) and are reproducible from it.
     solver, since each IRLS step is a weighted linear fit.
 
 ## Log
+
+### 2026-11-25 · Audit: normalization, df, covariance, convergence
+
+Checked the four usual IFE pitfalls against the code. Normalization
+(`F'F/T = I`, `Λ'Λ` diagonal, sign) is the same on all three solver paths,
+and the SE and bias formulas use explicit Grams, so they do not depend on
+it. Covariances and convergence checks were already sound. Two fixes:
+
+- `df_resid` subtracted `R` too many parameters for each additive effect.
+  Unit effects center the factors and time effects center the loadings.
+  df now equals the rank of the space `Z` is projected off (new test). SEs
+  move by about 0.1% at 40 × 40; the benchmark flags are unchanged.
+- A covariate absorbed by the additive effects got `β = 0` and SE ≈ 1e15
+  with no warning. `fit` now raises `ValueError` for absorbed or collinear
+  covariates.
+
+### 2026-11-25 · Worked example: Kim & Oka (2014) divorce reforms
+
+`docs/example/divorce_kim_oka.ipynb` with the replication data in
+`docs/example/data/`. Covers TWFE vs state trends vs IFE, choosing R,
+every `cov_type`, bias corrections, Wald tests, factor diagnostics, and a
+`gsynth`-style counterfactual on the untreated cells. Found 15 interpolated
+cells in the data (one negative divorce rate) and fits on the observed cells
+instead. Library findings went to items 8, 10, and 15.
 
 ### 2026-11-24 · Linear IFE least squares, first complete version
 
