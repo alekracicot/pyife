@@ -1,0 +1,655 @@
+"""Linear IFE by alternating least squares.
+
+Bai's (2009, §3.2) alternating iteration: given the interactive fit, least
+squares for β; given β, principal components of the residual. Missing cells
+are filled with the current fit before the factor step (EM). With weights,
+the factor step becomes weighted regressions of each unit and each period on
+its own cells. Each is one sweep of a map, iterated to its fixed point with
+SQUAREM.
+
+Three things keep a sweep cheap. The factor step starts from the previous
+factors and takes a few subspace steps instead of a full SVD. β comes from a
+projector computed once. And there is one loop, not one per β step.
+
+This module only solves for the point estimate. Standard errors and bias
+corrections live in :mod:`pyife.covariance` and :mod:`pyife.linear.bias`.
+The algorithm, with pseudocode and references, is in ``docs/linear_ife.md``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from pyife.panel import PanelData
+
+# Warm-started factor step: subspace steps until the basis moves less than
+# _SUBSPACE_TOL, else a full SVD. Near the fixed point one or two steps do.
+_SUBSPACE_TOL = 1e-10
+_SUBSPACE_STEPS = 10
+
+
+@dataclass
+class LSFit:
+    """Least-squares solution returned by :func:`iterative_least_squares`.
+
+    ``factors`` is ``(T, R)`` with ``F'F / T = I``; ``loadings`` is
+    ``(N, R)``. ``unit_fe`` and ``time_fe`` are centered and present only when
+    that effect was requested. ``intercept`` is the grand mean ``μ``, or
+    ``None`` when the model has no level. ``resid`` is ``ε̂`` on the
+    observed rows. ``singular_values`` are all ``min(N, T)`` singular
+    values of the final residual grid ``Y - Xβ`` after the additive effects.
+    Missing cells hold the fitted ``λ'f`` (EM and weighted paths) or zero
+    (an unbalanced panel without factors).
+    """
+
+    beta: np.ndarray
+    loadings: np.ndarray
+    factors: np.ndarray
+    intercept: float | None
+    unit_fe: np.ndarray | None
+    time_fe: np.ndarray | None
+    resid: np.ndarray
+    singular_values: np.ndarray
+    n_iter: int
+    converged: bool
+
+
+def factor_step(
+    residual: np.ndarray, n_factors: int, start: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Top-``R`` principal components of a complete ``(N, T)`` residual.
+
+    Parameters
+    ----------
+    residual
+        Dense residual with no missing cells.
+    n_factors
+        Number of components ``R``. ``0`` returns empty factors and loadings.
+    start
+        ``(T, R)`` factors from the previous iteration. Block power steps from
+        ``start`` replace the full SVD when they settle within a few steps,
+        giving a result close to it. Solvers use the full SVD for the final fit.
+
+    Returns
+    -------
+    factors : numpy.ndarray
+        ``(T, R)``, ``sqrt(T)`` times the top right singular vectors, so
+        ``F'F / T = I``. Each column is signed so its largest-magnitude entry
+        is positive.
+    loadings : numpy.ndarray
+        ``(N, R)``, equal to ``residual @ factors / T``.
+    singular_values : numpy.ndarray
+        All ``min(N, T)`` singular values of ``residual``, descending; only
+        the top ``R`` when the warm start was used.
+    """
+    n_units, n_times = residual.shape
+    if n_factors > min(n_units, n_times):
+        raise ValueError(f"n_factors={n_factors} exceeds min(N, T)={min(n_units, n_times)}")
+    basis = None if start is None or n_factors == 0 else _top_subspace(residual, start)
+    if basis is None:
+        left, singular_values, vt = np.linalg.svd(residual, full_matrices=False)
+        right = vt[:n_factors].T
+    else:
+        # Rayleigh–Ritz: the SVD of residual @ basis rotates the basis onto
+        # the singular vectors, as the full SVD would order them.
+        left, singular_values, vt = np.linalg.svd(residual @ basis, full_matrices=False)
+        right = basis @ vt.T
+    factors, loadings = _normalized(left[:, :n_factors], singular_values[:n_factors], right)
+    return factors, loadings, singular_values
+
+
+def _normalized(
+    left: np.ndarray, singular_values: np.ndarray, right: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Factors and loadings of ``U S V'`` with ``F'F / T = I``, each factor signed.
+
+    A factor's largest-magnitude entry is positive.
+    """
+    scale = np.sqrt(right.shape[0])
+    factors = right * scale
+    loadings = left * (singular_values / scale)
+    for column in range(factors.shape[1]):
+        pivot = int(np.argmax(np.abs(factors[:, column])))
+        if factors[pivot, column] < 0:
+            factors[:, column] *= -1
+            loadings[:, column] *= -1
+    return factors, loadings
+
+
+def _rotated(loadings: np.ndarray, factors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rewrite ``Λ F'`` in the basis :func:`factor_step` would report."""
+    basis, upper = np.linalg.qr(factors)
+    left, singular_values, vt = np.linalg.svd(loadings @ upper.T, full_matrices=False)
+    return _normalized(left, singular_values, basis @ vt.T)
+
+
+def iterative_least_squares(
+    panel: PanelData,
+    *,
+    n_factors: int,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    tol: float,
+    max_iter: int,
+    start: np.ndarray | None = None,
+) -> LSFit:
+    """Fit ``Y = μ + Xβ + α_i + γ_t + λ'f + ε`` on the observed cells.
+
+    Unit or time effects contain the level, so either one implies
+    ``intercept``. With all three False, nothing is demeaned. Three paths:
+
+    * unweighted, complete or without factors: demean once and run Bai's
+      iteration (:func:`_complete_least_squares`);
+    * unweighted with missing cells: EM (:func:`_em_least_squares`);
+    * weighted: alternating weighted regressions (:func:`_weighted_least_squares`).
+
+    Parameters
+    ----------
+    panel
+        Balanced or unbalanced panel.
+    n_factors
+        Number of factors ``R``.
+    unit, time
+        Include additive unit and time effects.
+    intercept
+        Include a grand mean ``μ``.
+    tol
+        Stop when one sweep moves no entry of the solver state by more than
+        ``tol``: ``β`` and the fitted values (observed cells only, on the EM
+        path), or ``β``, ``μ``, ``F``, and ``γ`` (weighted path). Absolute,
+        in the units of ``Y`` and ``β``; rescale data far from unit size.
+    max_iter
+        Maximum number of sweeps, counting SQUAREM's extrapolated ones.
+    start
+        Starting ``β``. None starts from pooled least squares.
+
+    Returns
+    -------
+    LSFit
+        The solution and its diagnostics.
+    """
+    if n_factors < 0:
+        raise ValueError("n_factors must be >= 0")
+    if max_iter < 1:
+        raise ValueError("max_iter must be >= 1")
+    if tol <= 0:
+        raise ValueError("tol must be positive")
+    intercept = intercept or unit or time
+    settings = {
+        "n_factors": n_factors,
+        "unit": unit,
+        "time": time,
+        "intercept": intercept,
+        "tol": tol,
+        "max_iter": max_iter,
+        "start": start,
+    }
+    if panel.weights is not None:
+        return _weighted_least_squares(panel, **settings)
+    if panel.is_balanced or n_factors == 0:
+        return _complete_least_squares(panel, **settings)
+    return _em_least_squares(panel, **settings)
+
+
+def accelerated_fixed_point(
+    step: Callable[[np.ndarray], np.ndarray],
+    objective: Callable[[np.ndarray], float],
+    state: np.ndarray,
+    *,
+    tol: float,
+    max_iter: int,
+    watch: np.ndarray | None = None,
+) -> tuple[np.ndarray, int, bool]:
+    """Iterate ``state ← step(state)`` to a fixed point with SQUAREM.
+
+    Each cycle takes two plain steps, extrapolates along them (Varadhan &
+    Roland 2008, step length S3), and takes one step from there. The result
+    is kept only when ``objective`` is no higher than after the plain steps,
+    so the iteration stays monotone wherever ``step`` is. Convergence looks
+    at the entries in ``watch`` (all when None).
+
+    Returns
+    -------
+    state : numpy.ndarray
+        The last state, an output of ``step``.
+    n_steps : int
+        Calls of ``step``.
+    converged : bool
+        Whether a plain step moved no watched entry by more than ``tol``.
+    """
+    watch = slice(None) if watch is None else watch
+
+    def settled(old: np.ndarray, new: np.ndarray) -> bool:
+        return bool(np.max(np.abs(new[watch] - old[watch]), initial=0.0) < tol)
+
+    n_steps = 0
+    while True:
+        first = step(state)
+        n_steps += 1
+        if settled(state, first) or n_steps >= max_iter:
+            return first, n_steps, settled(state, first)
+        second = step(first)
+        n_steps += 1
+        if settled(first, second) or n_steps >= max_iter:
+            return second, n_steps, settled(first, second)
+        r = first - state
+        v = second - first - r
+        alpha = min(-np.sqrt((r @ r) / (v @ v)), -1.0) if v @ v > 0 else -1.0
+        extrapolated = state - 2 * alpha * r + alpha**2 * v
+        state = second
+        if alpha < -1.0:  # at -1 the extrapolation is ``second`` itself
+            jumped = step(extrapolated)
+            n_steps += 1
+            if objective(jumped) <= objective(second):
+                state = jumped
+            if n_steps >= max_iter:
+                return state, n_steps, False
+
+
+def _complete_least_squares(
+    panel: PanelData,
+    *,
+    n_factors: int,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    tol: float,
+    max_iter: int,
+    start: np.ndarray | None,
+) -> LSFit:
+    """Bai's iteration after demeaning: a complete panel, or no factors.
+
+    The state is ``(β, λ'f)``. A sweep takes the factors of ``Y - Xβ`` and
+    then β by least squares on ``Y - λ'f``.
+    """
+    outcome, covariates = _estimation_sample(panel, unit=unit, time=time, intercept=intercept)
+    cells = _cells(panel)
+    shape = (panel.n_units, panel.n_times)
+    project = _projector(covariates)
+    beta = _starting_beta(project, outcome, start)
+    k = beta.size
+
+    def residual_grid(beta: np.ndarray) -> np.ndarray:
+        grid = np.zeros(shape)
+        grid.flat[cells] = outcome - covariates @ beta
+        return grid
+
+    warm = None  # factors of the last sweep
+
+    def step(state: np.ndarray) -> np.ndarray:
+        nonlocal warm
+        factors, loadings, _ = factor_step(residual_grid(state[:k]), n_factors, warm)
+        warm = factors
+        interactive = loadings @ factors.T
+        return np.concatenate([project @ (outcome - interactive.flat[cells]), interactive.ravel()])
+
+    n_iter, converged = 0, True
+    if n_factors:
+        state = np.concatenate([beta, np.zeros(shape).ravel()])
+        objective = _observed_ssr(outcome, covariates, cells, k)
+        state, n_iter, converged = accelerated_fixed_point(
+            step, objective, state, tol=tol, max_iter=max_iter
+        )
+        beta = state[:k]
+
+    factors, loadings, singular_values = factor_step(residual_grid(beta), n_factors)
+    interactive = loadings @ factors.T
+    level, unit_fe, time_fe = _additive_effects(
+        panel, beta, unit=unit, time=time, intercept=intercept
+    )
+    return LSFit(
+        beta=beta,
+        loadings=loadings,
+        factors=factors,
+        intercept=level,
+        unit_fe=unit_fe,
+        time_fe=time_fe,
+        resid=outcome - covariates @ beta - interactive.flat[cells],
+        singular_values=singular_values,
+        n_iter=n_iter,
+        converged=converged,
+    )
+
+
+def _em_least_squares(
+    panel: PanelData,
+    *,
+    n_factors: int,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    tol: float,
+    max_iter: int,
+    start: np.ndarray | None,
+) -> LSFit:
+    """EM least squares with missing cells and factors.
+
+    The state is ``(β, G)``, with ``G = μ + α + γ + λ'f`` on the full grid.
+    A sweep fills the grid with ``Y - Xβ`` on the observed cells and ``G`` on
+    the missing ones, refits μ, α, γ, and λ'f on the filled grid
+    (:func:`_fit_completed`), and takes β by least squares on ``Y - G``. This
+    is the update `xtife` uses for an incomplete panel.
+    """
+    outcome = np.asarray(panel.y, dtype=float)
+    covariates = np.asarray(panel.X, dtype=float)
+    cells = _cells(panel)
+    shape = (panel.n_units, panel.n_times)
+    project = _projector(covariates)
+    beta = _starting_beta(project, outcome, start)
+    k = beta.size
+    effects_of = {"unit": unit, "time": time, "intercept": intercept, "n_factors": n_factors}
+
+    def filled(state: np.ndarray) -> np.ndarray:
+        grid = state[k:].reshape(shape).copy()
+        grid.flat[cells] = outcome - covariates @ state[:k]
+        return grid
+
+    warm = None  # factors of the last sweep
+
+    def step(state: np.ndarray) -> np.ndarray:
+        nonlocal warm
+        effects = _fit_completed(filled(state), **effects_of, start=warm)
+        warm = effects.factors
+        beta = project @ (outcome - effects.fitted.flat[cells])
+        return np.concatenate([beta, effects.fitted.ravel()])
+
+    objective = _observed_ssr(outcome, covariates, cells, k)
+    # Stop on β and the fit of observed cells. Imputed cells can drift along
+    # a factor that only fits noise long after the estimate has settled.
+    watch = np.concatenate([np.arange(k), k + cells])
+    state = np.concatenate([beta, np.zeros(shape).ravel()])
+    state, n_iter, converged = accelerated_fixed_point(
+        step, objective, state, tol=tol, max_iter=max_iter, watch=watch
+    )
+    beta = state[:k]
+    effects = _fit_completed(filled(state), **effects_of)
+    return LSFit(
+        beta=beta,
+        loadings=effects.loadings,
+        factors=effects.factors,
+        intercept=effects.intercept if intercept else None,
+        unit_fe=effects.unit_fe,
+        time_fe=effects.time_fe,
+        resid=outcome - covariates @ beta - effects.fitted.flat[cells],
+        singular_values=effects.singular_values,
+        n_iter=n_iter,
+        converged=converged,
+    )
+
+
+def _weighted_least_squares(
+    panel: PanelData,
+    *,
+    n_factors: int,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    tol: float,
+    max_iter: int,
+    start: np.ndarray | None,
+) -> LSFit:
+    """Weighted least squares by alternating regressions on the observed cells.
+
+    A missing cell has weight 0. Given the factors and time effects, each
+    unit's loadings and effect are one weighted regression on that unit's
+    cells. Given those, each period's factors and effect are one regression
+    on that period's cells. Then μ, then β by weighted least squares. Each
+    block is solved exactly, so the weighted SSR never goes up, however
+    spread the weights are.
+
+    The state is ``(β, μ, F, γ)``; loadings and unit effects follow from it.
+    After each sweep ``F`` is centered (with unit effects), ``Λ`` is centered
+    (with time effects), and ``Λ F'`` is rotated as :func:`factor_step` does,
+    so the split between effects and factors matches the other paths.
+    """
+    outcome = np.asarray(panel.y, dtype=float)
+    covariates = np.asarray(panel.X, dtype=float)
+    weights = panel.weights
+    cells = _cells(panel)
+    n_units, n_times, r = panel.n_units, panel.n_times, n_factors
+    grid_weights = np.zeros(n_units * n_times)
+    grid_weights[cells] = weights
+    grid_weights = grid_weights.reshape(n_units, n_times)
+    project = _projector(covariates, weights)
+    beta = _starting_beta(project, outcome, start)
+    k = beta.size
+    level = intercept and not (unit or time)  # else μ sits inside α or γ
+
+    def remainder(beta: np.ndarray, mu: float) -> np.ndarray:
+        grid = np.zeros(n_units * n_times)
+        grid[cells] = outcome - covariates @ beta - mu
+        return grid.reshape(n_units, n_times)
+
+    def unpack(state: np.ndarray) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
+        factors = state[k + 1 : k + 1 + n_times * r].reshape(n_times, r)
+        return state[:k], float(state[k]), factors, state[k + 1 + n_times * r :]
+
+    def units_given(
+        beta: np.ndarray, mu: float, factors: np.ndarray, gamma: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        design = np.column_stack([factors, np.ones(n_times)]) if unit else factors
+        coef = _weighted_rows(remainder(beta, mu) - gamma, grid_weights, design)
+        alpha = coef[:, r] if unit else np.zeros(n_units)
+        return coef[:, :r], alpha
+
+    def fitted(
+        loadings: np.ndarray, factors: np.ndarray, alpha: np.ndarray, gamma: np.ndarray
+    ) -> np.ndarray:
+        """``α + γ + λ'f`` on the grid, without μ."""
+        return alpha[:, None] + gamma[None, :] + loadings @ factors.T
+
+    def step(state: np.ndarray) -> np.ndarray:
+        beta, mu, factors, gamma = unpack(state)
+        loadings, alpha = units_given(beta, mu, factors, gamma)
+        design = np.column_stack([loadings, np.ones(n_units)]) if time else loadings
+        coef = _weighted_rows((remainder(beta, mu) - alpha[:, None]).T, grid_weights.T, design)
+        factors = coef[:, :r]
+        gamma = coef[:, r] if time else np.zeros(n_times)
+        fit = fitted(loadings, factors, alpha, gamma).flat[cells]
+        if level:
+            mu = float(weights @ (outcome - covariates @ beta - fit) / weights.sum())
+        beta = project @ (outcome - mu - fit)
+        if unit:
+            factors = factors - factors.mean(axis=0)
+        if time:
+            gamma = gamma + factors @ loadings.mean(axis=0)
+            loadings = loadings - loadings.mean(axis=0)
+        if r:
+            factors = _rotated(loadings, factors)[0]
+        return np.concatenate([beta, [mu], factors.ravel(), gamma])
+
+    def objective(state: np.ndarray) -> float:
+        beta, mu, factors, gamma = unpack(state)
+        loadings, alpha = units_given(beta, mu, factors, gamma)
+        fit = fitted(loadings, factors, alpha, gamma).flat[cells]
+        resid = outcome - covariates @ beta - mu - fit
+        return float(weights @ resid**2)
+
+    mu = float(weights @ (outcome - covariates @ beta) / weights.sum()) if level else 0.0
+    factors = factor_step(remainder(beta, mu), r)[0]
+    state = np.concatenate([beta, [mu], factors.ravel(), np.zeros(n_times)])
+    state, n_iter, converged = accelerated_fixed_point(
+        step, objective, state, tol=tol, max_iter=max_iter
+    )
+
+    beta, mu, factors, gamma = unpack(state)
+    loadings, alpha = units_given(beta, mu, factors, gamma)
+    if r:
+        factors, loadings = _rotated(loadings, factors)
+    fit = mu + fitted(loadings, factors, alpha, gamma)
+    # Residual grid after the additive effects: data on observed cells, λ'f on missing ones.
+    residual = loadings @ factors.T
+    residual.flat[cells] = (remainder(beta, mu) - alpha[:, None] - gamma[None, :]).flat[cells]
+    if unit:
+        mu, alpha = mu + alpha.mean(), alpha - alpha.mean()
+    if time:
+        mu, gamma = mu + gamma.mean(), gamma - gamma.mean()
+    return LSFit(
+        beta=beta,
+        loadings=loadings,
+        factors=factors,
+        intercept=mu if intercept else None,
+        unit_fe=alpha if unit else None,
+        time_fe=gamma if time else None,
+        resid=outcome - covariates @ beta - fit.flat[cells],
+        singular_values=np.linalg.svd(residual, compute_uv=False),
+        n_iter=n_iter,
+        converged=converged,
+    )
+
+
+def _weighted_rows(values: np.ndarray, weights: np.ndarray, design: np.ndarray) -> np.ndarray:
+    """Weighted least squares of each row of ``values`` on ``design``.
+
+    ``values`` and ``weights`` are ``(rows, cols)``, ``design`` is
+    ``(cols, p)``; returns ``(rows, p)``. All rows are solved at once.
+    """
+    if design.shape[1] == 0:
+        return np.zeros((values.shape[0], 0))
+    gram = np.einsum("ic,cp,cq->ipq", weights, design, design)
+    rhs = (weights * values) @ design
+    try:
+        return np.linalg.solve(gram, rhs[..., None])[..., 0]
+    except np.linalg.LinAlgError:  # a row with too few cells
+        return (np.linalg.pinv(gram) @ rhs[..., None])[..., 0]
+
+
+def _top_subspace(residual: np.ndarray, start: np.ndarray) -> np.ndarray | None:
+    """Orthonormal ``(T, R)`` basis of the top right singular subspace, or None.
+
+    Block power steps from ``start``. None when the basis still moves after
+    ``_SUBSPACE_STEPS`` steps, which happens when the R-th and (R+1)-th
+    singular values are close.
+    """
+    basis, _ = np.linalg.qr(start)
+    for _ in range(_SUBSPACE_STEPS):
+        new, _ = np.linalg.qr(residual.T @ (residual @ basis))
+        moved = new - basis @ (basis.T @ new)
+        basis = new
+        if np.max(np.abs(moved)) < _SUBSPACE_TOL:
+            return basis
+    return None
+
+
+def _starting_beta(
+    project: np.ndarray, outcome: np.ndarray, start: np.ndarray | None
+) -> np.ndarray:
+    """Pooled least squares, or ``start`` after checking it has one entry per covariate."""
+    if start is None:
+        return project @ outcome
+    beta = np.asarray(start, dtype=float)
+    if beta.shape != (project.shape[0],):
+        raise ValueError(
+            f"start must have one entry per covariate ({project.shape[0]}), got shape {beta.shape}"
+        )
+    return beta
+
+
+def _observed_ssr(
+    outcome: np.ndarray, covariates: np.ndarray, cells: np.ndarray, k: int
+) -> Callable[[np.ndarray], float]:
+    """Objective of a ``(β, grid)`` state: the SSR on the observed cells."""
+
+    def objective(state: np.ndarray) -> float:
+        resid = outcome - covariates @ state[:k] - state[k:][cells]
+        return float(resid @ resid)
+
+    return objective
+
+
+def _projector(covariates: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    """``(K, n_obs)`` matrix ``P`` with ``β̂ = P y``: (weighted) least squares on ``covariates``."""
+    if covariates.shape[1] == 0:
+        return np.zeros((0, covariates.shape[0]))
+    if weights is None:
+        return np.linalg.pinv(covariates)
+    root = np.sqrt(weights)
+    return np.linalg.pinv(covariates * root[:, None]) * root
+
+
+def _cells(panel: PanelData) -> np.ndarray:
+    """Flat index of each observed row in the ``(N, T)`` grid."""
+    return panel.unit_codes * panel.n_times + panel.time_codes
+
+
+def _estimation_sample(
+    panel: PanelData, *, unit: bool, time: bool, intercept: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Outcome and covariates in row order, within-transformed when requested."""
+    outcome, covariates = panel.y, panel.X
+    if not intercept:
+        return outcome, covariates
+    outcome = panel.demean(outcome, unit=unit, time=time, intercept=True)
+    covariates = panel.demean(covariates, unit=unit, time=time, intercept=True)
+    return np.asarray(outcome, dtype=float), np.asarray(covariates, dtype=float)
+
+
+@dataclass
+class _Effects:
+    """Additive effects plus λ'f on the full N×T grid."""
+
+    fitted: np.ndarray
+    factors: np.ndarray
+    loadings: np.ndarray
+    singular_values: np.ndarray
+    intercept: float
+    unit_fe: np.ndarray | None
+    time_fe: np.ndarray | None
+
+
+def _fit_completed(
+    grid: np.ndarray,
+    *,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    n_factors: int,
+    start: np.ndarray | None = None,
+) -> _Effects:
+    """Means of a completed grid, then principal components of what remains.
+
+    The means run over every cell, including the ones just filled in. A unit
+    effect is the unit mean minus the grand mean, and a time effect is the
+    time mean minus the grand mean. Without a level, nothing is removed.
+    ``start`` warm-starts the factor step.
+    """
+    level = float(grid.mean()) if intercept else 0.0
+    unit_fe = grid.mean(axis=1) - level if unit else None
+    time_fe = grid.mean(axis=0) - level if time else None
+    additive = np.full(grid.shape, level)
+    if unit_fe is not None:
+        additive += unit_fe[:, None]
+    if time_fe is not None:
+        additive += time_fe[None, :]
+    factors, loadings, singular_values = factor_step(grid - additive, n_factors, start)
+    return _Effects(
+        fitted=additive + loadings @ factors.T,
+        factors=factors,
+        loadings=loadings,
+        singular_values=singular_values,
+        intercept=level,
+        unit_fe=unit_fe,
+        time_fe=time_fe,
+    )
+
+
+def _additive_effects(
+    panel: PanelData,
+    beta: np.ndarray,
+    *,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+) -> tuple[float | None, np.ndarray | None, np.ndarray | None]:
+    """Intercept, α, and γ of ``Y - Xβ`` on the observed cells."""
+    if not intercept:
+        return None, None, None
+    fitted = panel.X @ beta
+    _, info = panel.demean(panel.y - fitted, unit=unit, time=time, intercept=True, return_info=True)
+    unit_fe = None if info.unit_effects is None else np.asarray(info.unit_effects, dtype=float)
+    time_fe = None if info.time_effects is None else np.asarray(info.time_effects, dtype=float)
+    return float(np.reshape(info.grand_mean, -1)[0]), unit_fe, time_fe
