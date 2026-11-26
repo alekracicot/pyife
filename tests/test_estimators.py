@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
 
+import numpy as np
 import pytest
 from simulate import ife_panel
 
@@ -19,6 +20,14 @@ def test_unknown_settings_are_rejected() -> None:
         LinearIFE(n_factors=-1)
     with pytest.raises(ValueError, match="does not take"):
         LinearIFE(cov_type="cluster", cov_kwds={"group": "i"})  # typo of "groups"
+
+
+def test_start_is_ignored_without_factors() -> None:
+    """At R = 0 the fit is least squares, whatever the start."""
+    panel, _ = ife_panel(0)
+    ols = LinearIFE(0, cov_type=None).fit(panel)
+    started = LinearIFE(0, cov_type=None, start=np.array([7.0])).fit(panel)
+    np.testing.assert_allclose(started.params, ols.params, atol=1e-12)
 
 
 def test_start_must_match_the_covariates() -> None:

@@ -309,7 +309,8 @@ def _complete_least_squares(
     outcome, covariates = _estimation_sample(sample, unit=unit, time=time, intercept=intercept)
     cells, shape = sample.cells, sample.shape
     project = _projector(covariates)
-    beta = _starting_beta(project, outcome, start)
+    # Without factors there is nothing to iterate: least squares is the answer.
+    beta = _starting_beta(project, outcome, start if n_factors else None)
     k = beta.size
 
     def residual_grid(beta: np.ndarray) -> np.ndarray:
