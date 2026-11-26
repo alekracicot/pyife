@@ -14,13 +14,14 @@
    uv run python benchmarks/benchmark.py
    ```
 
-3. **Read `benchmarks/output/report.md`**, starting with the Flags list.
-   A `*` marks a value outside Monte Carlo error.
-   - Bias: should be unflagged, unless the design targets bias and the
-     estimator is uncorrected.
-   - Coverage and SE/SD: should be unflagged for the covariance that matches
-     the design's errors.
-   - Agreement with the R reference: near zero.
+3. **Read `benchmarks/output/report.md`** from the top. A `*` marks a value
+   outside Monte Carlo error.
+   - pyife against R: no new `R` verdict for accuracy, and the largest gap
+     near zero where both fit the same model.
+   - Failures and non-convergence: no new pyife rows.
+   - Statistical flags: bias unflagged unless the design targets bias and
+     the estimator is uncorrected; coverage and SE/SD unflagged for the
+     covariance that matches the design's errors.
    - Time: no large jump against the last run.
 
 4. **Record** what changed in `.agent/tasklog.md`, and add any new flag

@@ -14,9 +14,16 @@ uv run python benchmarks/benchmark.py --list          # designs and suites
 ```
 
 Every run writes one file, `benchmarks/output/report.md` (`--out` to move
-it), and opens with a list of flags: every place where a pyife estimator
-is biased, covers badly, has SEs off scale, fails, stops at `--max-iter`
-without converging, or is slower or less accurate than its R reference.
+it), and prints its first three sections:
+
+1. **pyife against R**: each pyife estimator next to its R reference on the
+   same draws, with RMSE, median time, non-convergence, and the largest gap
+   between the estimates, and a plain verdict (pyife, tie, or R) for
+   accuracy and speed.
+2. **Failures and non-convergence**: every estimator, pyife or R, that
+   failed on a draw or stopped at `--max-iter`.
+3. **Statistical flags**: where a pyife estimator is biased, covers badly,
+   or has SEs off scale, beyond Monte Carlo error.
 
 Designs run in parallel (`--jobs`, default all cores). Fits stop after
 `--max-iter 200` iterations; fits that stop early still count, and the

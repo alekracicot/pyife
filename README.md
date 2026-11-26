@@ -7,16 +7,12 @@ $$
 Y_{it} = X_{it}'\beta + \alpha_i + \gamma_t + \lambda_i' f_t + \varepsilon_{it}
 $$
 
-**Status.** Linear IFE by least squares (Bai 2009) is implemented:
-`LinearIFE` handles balanced and unbalanced panels, observation
-weights, and optional additive unit and time effects. It reports nonrobust,
-heteroskedasticity-robust, one- or two-way clustered, HAC, Driscoll–Kraay, or
-bootstrap standard errors, offers analytic, dynamic, and jackknife bias
-corrections, and comes with factor-number selection, factor diagnostics, and
-plots. On a 2,500 × 300 panel with 42% of cells missing it fits in about 3 s,
-against about 55 s for R's `fect` ([benchmarks](benchmarks/README.md)).
-Nuclear-norm and nonlinear (Poisson, logit) models are planned. See the
-[status table](docs/README.md#status).
+**Status.** Linear IFE by least squares (Bai 2009) is implemented, on
+balanced and unbalanced panels, with robust and bootstrap standard errors,
+bias corrections, and factor-number selection. On a 2,500 × 300 panel with
+42% of cells missing it fits in about 3 s, against about 55 s for R's `fect`
+([benchmarks](benchmarks/README.md)). What is implemented and what is planned:
+the [status table](docs/README.md#status).
 
 ## Install
 
@@ -66,16 +62,16 @@ plot_scree(fit)
 
 ```text
 src/pyife/
-  panel.py               PanelData: long-format panel, dense views, within transform
+  panel.py               PanelData: long-format table, codes, dense views
+  projection.py          one projection kernel: within transform, Bai's Z, bias terms
   results.py             IFEResults, with statsmodels names
   covariance.py          every cov_type, from an estimator's scores and bread
   resampling.py          unit bootstrap and split-panel jackknife
   exceptions.py          ConvergenceWarning
   linear/
-    estimator.py         LinearIFE
-    solver.py            least squares: complete, EM, and weighted paths
-    projection.py        Bai's Z, for standard errors
-    bias.py              analytic bias corrections
+    estimator.py         LinearIFE (settings, plumbing) and Bai's Z
+    solver.py            least squares on arrays: complete, EM, and weighted paths
+    bias.py              analytic bias corrections on arrays
   selection.py           select_n_factors: choosing R
   factors.py             factor standard errors, varimax, observed-factor R²
   plotting.py            diagnostic plots (optional, needs matplotlib)

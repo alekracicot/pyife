@@ -78,7 +78,7 @@ noted) and are reproducible from it.
      paths demean first and then fit the factors, as Bai, `xtife`, and `fect`
      do. The weighted path fits `μ` and `λ'f` jointly, which is exact least
      squares. The two differ by about 1e-3 in β̂.
-     The same split shows up in Bai's `Z`: `project_out_factors` takes the
+     The same split shows up in Bai's `Z`: `bai_z` takes the
      constant out of the tangent directions (the `Z` of the joint fit), so
      with an intercept alone it differs from `M_Λ (X - x̄) M_F` (the `Z` of
      demean-first).
@@ -92,6 +92,11 @@ noted) and are reproducible from it.
       71% observed) needs 11,866 sweeps; at 1,000 its predicted effects are
       off by up to 0.76 log points. R = 4 and R = 10 on the 99% complete
       panel do not converge in 20,000.
+    - Evidence (2026-11-26 benchmark): the only pyife fits that stop at
+      `max_iter=200` are `linear_ife_unweighted` on `weighted_miss20`: 30% of
+      draws, mean 87 sweeps. That is the EM path on a panel with 20% missing
+      and spread-out noise. Every other pyife fit converged; R stops early on
+      `hetero_miss20` (xtife, 2%) and `strong_x` (fect, 4%).
     - Done when: unweighted missing-cell fits use the same path as weighted
       fits, and the benchmark shows no loss.
 11. **Store only the observed cells.**
@@ -102,7 +107,10 @@ noted) and are reproducible from it.
       benchmark at 50,000 units.
 12. **Make the default start cheaper.**
     - Evidence: `start="best"` runs two full fits. On complete panels the
-      second rarely changes the answer, but it doubles the time.
+      second rarely changes the answer, but it doubles the time. It is why
+      xtife is 2–4× faster on small balanced designs (`k2_r2` 17 vs 7 ms,
+      `wide` 11 vs 4 ms; 2026-11-26 benchmark), while pyife is 3–10× faster
+      wherever cells are missing.
     - Done when: the second start runs only when it can matter (for example
       when the two starts disagree after a few sweeps), with `strong_x`
       still fixed.
@@ -128,14 +136,30 @@ noted) and are reproducible from it.
 
 ### Methods
 
-16. **Nuclear-norm and two-step estimators** (Moon & Weidner 2018), now
-    reserved as `method="nuclear"` and `method="two_step"`.
+16. **Nuclear-norm and two-step estimators** (Moon & Weidner 2018).
 17. **Instrumental variables** for endogenous regressors.
 18. **More than two sets of additive effects**, such as route × season.
-19. **Poisson IFE** (`PoissonIFE` is a stub). It can reuse the weighted
-    solver, since each IRLS step is a weighted linear fit.
+19. **Poisson IFE.** It can reuse the weighted solver, since each IRLS step
+    is a weighted linear fit.
 
 ## Log
+
+### 2026-11-26 · Simplify the package
+
+Done on `refactor/simplify`, one commit per step (the plan is deleted). Removed the nonlinear stubs, exposure columns, and the
+`method` switch; `LinearIFE` is a frozen dataclass of settings (no
+`results_`, `clone`, `get_params`; `fit_meta` became fields); one projection
+kernel (`projection.py`) serves the within transform, Bai's `Z`, and the
+bias tangent fit; `PanelData` is a table, codes, and dense views; solver and
+bias take arrays only; covariances are numpy, so statsmodels and patsy left
+the runtime (statsmodels stays for tests); the benchmark report leads with
+pyife against R. Estimates match the old code to 6e-9 (solver tolerance),
+standard errors to 1e-11. Monte Carlo flags are unchanged; the analytic bias
+correction got about 2× faster; large panels time the same (3.4 s at
+2,500 × 300, fect 9–19× slower). The example notebook failed on main: its
+state-trend design was exactly collinear, which the collinearity check
+rejects. It now drops one state's trend and runs end to end.
+
 
 ### 2026-11-25 · Summary table without a covariance
 

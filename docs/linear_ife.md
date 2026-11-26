@@ -7,12 +7,12 @@ clusters on any column, Newey–West within unit, Driscoll–Kraay, and a unit
 bootstrap. Analytic and split-panel jackknife bias corrections.
 
 Code: [`linear/solver.py`](../src/pyife/linear/solver.py) (solver),
-[`linear/estimator.py`](../src/pyife/linear/estimator.py) (estimator),
-[`linear/projection.py`](../src/pyife/linear/projection.py) (Bai's $Z$),
-[`linear/bias.py`](../src/pyife/linear/bias.py) (analytic bias corrections),
+[`linear/estimator.py`](../src/pyife/linear/estimator.py) (estimator and
+Bai's $Z$), [`linear/bias.py`](../src/pyife/linear/bias.py) (analytic bias
+corrections), [`projection.py`](../src/pyife/projection.py) (the projection
+kernel behind the within transform, $Z$, and the bias terms),
 [`covariance.py`](../src/pyife/covariance.py) and
-[`resampling.py`](../src/pyife/resampling.py) (shared by all estimators),
-[`panel.py`](../src/pyife/panel.py) (within transform).
+[`resampling.py`](../src/pyife/resampling.py) (shared by all estimators).
 Symbols follow [notation.md](notation.md).
 
 ## 1. Model
@@ -227,7 +227,7 @@ Inference is split in two. The linear estimator supplies per-observation
 scores $s_{it} = z_{it}\hat\varepsilon_{it}$ and the bread $(Z'Z)^{-1}$
 (`LinearIFE.scores_and_bread`). The shared modules `covariance.py` and
 `resampling.py` turn those, or refits, into every covariance and the
-jackknife, for any estimator. Only Bai's $Z$ (`linear/projection.py`) and the
+jackknife, for any estimator. Only Bai's $Z$ (`bai_z` in `linear/estimator.py`) and the
 analytic bias (`linear/bias.py`) are linear-specific.
 
 ### 4.1 Bai's $Z$
