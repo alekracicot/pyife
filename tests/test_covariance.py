@@ -157,3 +157,29 @@ def test_meats_match_statsmodels() -> None:
         newey_west_meat(scores, 2, groups=codes),
         sw.S_nw_panel(scores, sw.weights_bartlett(2), spans),
     )
+
+
+def test_bootstrap_refits_start_from_the_full_sample_estimate() -> None:
+    """With a bias correction the start is the uncorrected β̂ the factors were fitted with."""
+    from dataclasses import dataclass, replace
+
+    from pyife.resampling import unit_bootstrap
+
+    starts = []
+
+    @dataclass(frozen=True)
+    class Recorder:
+        start: object = "best"
+        cov_type: object = None
+        random_state: object = None
+
+        def fit(self, panel: PanelData):
+            starts.append(self.start)
+            return fit
+
+    panel, _ = ife_panel(13)
+    fit = LinearIFE(1, cov_type=None, bias_correction="analytic").fit(panel)
+    unit_bootstrap(replace(fit, model=Recorder()), reps=3, seed=0)
+    assert len(starts) == 3
+    for start in starts:
+        np.testing.assert_array_equal(start, fit.params_uncorrected.to_numpy())

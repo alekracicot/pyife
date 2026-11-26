@@ -26,14 +26,24 @@ if TYPE_CHECKING:
 def unit_bootstrap(results: IFEResults, *, reps: int, seed: int | None) -> np.ndarray | None:
     """Covariance of ``β̂`` over ``reps`` unit-resampled refits.
 
-    Duplicated units get new labels. Warnings inside draws are silenced.
-    Draws that fail are skipped, with one warning that counts them. Returns
-    None when fewer than two draws succeed.
+    Each refit starts from the full-sample least-squares ``β̂``, when the
+    estimator takes a ``start``. The objective has local minima, and from
+    fresh starts some refits land in another one, which inflates the spread
+    (SE/SD 2.4 on the benchmark's ``strong_x`` design). Duplicated units get
+    new labels. Warnings inside draws are silenced. Draws that fail are
+    skipped, with one warning that counts them. Returns None when fewer than
+    two draws succeed.
     """
     if reps < 2:
         raise ValueError("reps must be >= 2")
     panel = results.panel
-    model = dataclasses.replace(results.model, cov_type=None)
+    changes: dict = {"cov_type": None}
+    if "start" in {field.name for field in dataclasses.fields(results.model)}:
+        fitted = (
+            results.params if results.params_uncorrected is None else results.params_uncorrected
+        )
+        changes["start"] = fitted.to_numpy()
+    model = dataclasses.replace(results.model, **changes)
     rng = np.random.default_rng(seed)
     counts = np.bincount(panel.unit_codes, minlength=panel.n_units)
     rows_of = np.split(np.argsort(panel.unit_codes, kind="stable"), np.cumsum(counts)[:-1])

@@ -123,6 +123,21 @@ noted) and are reproducible from it.
 
 ## Log
 
+### 2026-11-26 · Bootstrap refits start from the full-sample β̂
+
+From fresh starts (two per refit) some bootstrap refits landed in another
+local minimum, which inflated the spread. Starting each refit from the
+full-sample least-squares β̂ (50 draws, 99 refits each):
+
+| design | coverage before → after | SE/SD before → after |
+|---|---|---|
+| `strong_x` | 0.98 → 0.96 | 2.41 → 0.83 |
+| `hetero_miss20` | 0.92 → 0.90 | 1.34 → 1.28 (still too large) |
+| baseline, `miss40`, `ar1`, `level_miss20` | unchanged | unchanged (±0.01) |
+
+Bootstrap fits take half the time (one start per refit). Writing the test
+found that at R = 0 a start array was returned as the estimate; fixed.
+
 ### 2026-11-26 · Missing cells use alternating regressions
 
 Unweighted panels with missing cells and factors now go to the weighted
