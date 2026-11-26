@@ -110,15 +110,16 @@ LinearIFE(
 )
 ```
 
-- `fit(panel) -> IFEResults`. Also stored on `results_`. A panel with a
-  weight column gives weighted least squares. Hitting `max_iter` emits
+The model is a frozen dataclass of settings. Use
+`dataclasses.replace(model, n_factors=3)` for a copy with other settings.
+
+- `fit(panel) -> IFEResults`. The model itself does not change. A panel with
+  a weight column gives weighted least squares. Hitting `max_iter` emits
   `pyife.ConvergenceWarning`. A covariate that is collinear with the others,
   or constant within the additive effects, raises `ValueError`.
-- `predict(data=None)` predicts from the last fit.
 - `scores_and_bread(results)` returns the per-observation scores and the
   bread that every covariance is built from.
-- `summary()` prints the last fit; `clone(**changes)` copies the settings.
-- `get_params()` and `set_params(**params)` work as in scikit-learn.
+- `df_resid(panel)` counts the residual degrees of freedom.
 
 `cov_type` and `cov_kwds` follow statsmodels. `groups` names one or two
 columns of the panel's table (default: the unit column). Every covariance
@@ -150,7 +151,8 @@ Names follow statsmodels. Coefficient output is labeled by covariate.
 | `singular_values` | `(min(N, T),)` | Of $Y - X\hat\beta$ net of additive effects |
 | `factor_shares` | `(R,)` | Each factor's share of that variance |
 | `n_factors` | int | $R$ |
-| `fit_meta` | dict | `n_iter`, `converged`, `params_uncorrected` |
+| `n_iter`, `converged` | int, bool | Solver sweeps, and whether it met `tol` |
+| `params_uncorrected` | Series or None | $\hat\beta$ before the bias correction |
 | `summary()` | str | Coefficient table and fit details |
 
 ## `select_n_factors`

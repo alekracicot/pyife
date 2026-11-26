@@ -12,13 +12,13 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from collections.abc import Mapping
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 
-from pyife.base import BiasCorrection, IFEEstimator
-from pyife.covariance import CovType
+from pyife.covariance import CovType, check_cov_type
 from pyife.exceptions import ConvergenceWarning
 from pyife.linear.bias import analytic_bias_correction
 from pyife.linear.projection import project_out_factors
@@ -27,11 +27,14 @@ from pyife.panel import PanelData
 from pyife.resampling import split_panel_jackknife
 from pyife.results import IFEResults
 
+BiasCorrection = Literal["analytic", "dynamic", "jackknife"]
 Start = Literal["best", "ols", "zero"]
+_BIAS_CORRECTIONS = ("analytic", "dynamic", "jackknife")
 _STARTS = ("best", "ols", "zero")
 
 
-class LinearIFE(IFEEstimator):
+@dataclass(frozen=True, eq=False)
+class LinearIFE:
     """Linear panel regression with interactive fixed effects.
 
     The model is::
@@ -41,6 +44,10 @@ class LinearIFE(IFEEstimator):
     on the observed cells. Each additive term is included only when its flag
     is set. The intercept is a flag, not a column of ones in ``X``: a constant
     regressor is not identified next to the factors (Bai 2009, §4).
+
+    The model holds settings only. :meth:`fit` returns an
+    :class:`~pyife.results.IFEResults` and changes nothing on the model; use
+    :func:`dataclasses.replace` for a copy with other settings.
 
     Parameters
     ----------
@@ -85,40 +92,41 @@ class LinearIFE(IFEEstimator):
     >>> print(fit.summary())  # doctest: +SKIP
     """
 
-    def __init__(
-        self,
-        n_factors: int = 1,
-        *,
-        intercept: bool = True,
-        additive_unit_fe: bool = False,
-        additive_time_fe: bool = False,
-        cov_type: CovType | None = "nonrobust",
-        cov_kwds: Mapping[str, Any] | None = None,
-        bias_correction: BiasCorrection | None = None,
-        bias_lags: int = 0,
-        start: Start | np.ndarray = "best",
-        max_iter: int = 1000,
-        tol: float = 1e-8,
-        random_state: int | None = None,
-    ) -> None:
-        super().__init__(
-            n_factors,
-            intercept=intercept,
-            additive_unit_fe=additive_unit_fe,
-            additive_time_fe=additive_time_fe,
-            cov_type=cov_type,
-            cov_kwds=cov_kwds,
-            bias_correction=bias_correction,
-            max_iter=max_iter,
-            tol=tol,
-            random_state=random_state,
-        )
-        if isinstance(start, str) and start not in _STARTS:
-            raise ValueError(f"Unknown start: {start!r}. Expected one of {_STARTS} or an array.")
-        if bias_lags < 0:
+    n_factors: int = 1
+    _: KW_ONLY
+    intercept: bool = True
+    additive_unit_fe: bool = False
+    additive_time_fe: bool = False
+    cov_type: CovType | None = "nonrobust"
+    cov_kwds: Mapping[str, Any] | None = field(default_factory=dict)
+    bias_correction: BiasCorrection | None = None
+    bias_lags: int = 0
+    start: Start | np.ndarray = "best"
+    max_iter: int = 1000
+    tol: float = 1e-8
+    random_state: int | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "cov_kwds", dict(self.cov_kwds or {}))
+        if self.n_factors < 0:
+            raise ValueError("n_factors must be >= 0")
+        if self.cov_type is not None:
+            check_cov_type(self.cov_type, self.cov_kwds)
+        if self.bias_correction not in (None, *_BIAS_CORRECTIONS):
+            raise ValueError(
+                f"Unknown bias_correction {self.bias_correction!r}. "
+                f"Expected one of {_BIAS_CORRECTIONS} or None."
+            )
+        if self.bias_lags < 0:
             raise ValueError("bias_lags must be >= 0")
-        self.bias_lags = bias_lags
-        self.start = start
+        if isinstance(self.start, str) and self.start not in _STARTS:
+            raise ValueError(
+                f"Unknown start: {self.start!r}. Expected one of {_STARTS} or an array."
+            )
+        if self.max_iter < 1:
+            raise ValueError("max_iter must be >= 1")
+        if self.tol <= 0:
+            raise ValueError("tol must be positive")
 
     def fit(self, panel: PanelData) -> IFEResults:
         """Fit the model on ``panel``.
@@ -152,17 +160,20 @@ class LinearIFE(IFEEstimator):
             unit_fe=solution.unit_fe,
             time_fe=solution.time_fe,
             singular_values=solution.singular_values,
-            fit_meta={"n_iter": solution.n_iter, "converged": solution.converged},
+            n_iter=solution.n_iter,
+            converged=solution.converged,
         )
         if self.bias_correction is not None:
             results = self._bias_corrected(results)
         if self.cov_type is not None:
             results = results.get_robustcov_results(self.cov_type, **self.cov_kwds)
-        self.results_ = results
         return results
 
     def scores_and_bread(self, results: IFEResults) -> tuple[np.ndarray, np.ndarray] | None:
-        """``w_it z_it ε̂_it`` and ``(Z'WZ)⁻¹``, with Bai's ``Z`` (``w = 1`` unweighted)."""
+        """``w_it z_it ε̂_it`` and ``(Z'WZ)⁻¹``, with Bai's ``Z`` (``w = 1`` unweighted).
+
+        Returns None when ``β`` has no covariance (``K = 0`` or a singular bread).
+        """
         if results.params.size == 0:
             return None
         z, weights = self._z(results), results.weights
@@ -172,22 +183,20 @@ class LinearIFE(IFEEstimator):
             return None
         return z * (weights * results.resid)[:, None], bread
 
-    def predict(self, data: pd.DataFrame | None = None) -> pd.Series:
-        """Predictions of the last fit; see :meth:`IFEResults.predict`."""
-        if self.results_ is None:
-            raise RuntimeError("Call fit() before predict()")
-        return self.results_.predict(data)
+    def df_resid(self, panel: PanelData) -> int:
+        """Observations minus every estimated parameter.
 
-    def get_params(self, deep: bool = True) -> dict[str, Any]:
-        """Return constructor arguments, as in scikit-learn."""
-        params = super().get_params(deep=deep)
-        params.update(
-            {
-                "bias_lags": self.bias_lags,
-                "start": self.start,
-            }
-        )
-        return params
+        One per slope, ``R(N+T-R)`` for the factors, one for the level, and
+        ``N-1`` / ``T-1`` for unit / time effects. Unit effects take the mean
+        of each factor (``ι'F = 0``) and time effects the mean of each loading
+        (``ι'Λ = 0``), so each gives ``R`` back. This is the dimension of the
+        space ``Z`` is projected off (``docs/linear_ife.md`` §4.1).
+        """
+        n_units, n_times, r = panel.n_units, panel.n_times, self.n_factors
+        unit, time = self.additive_unit_fe, self.additive_time_fe
+        level = int(self.intercept or unit or time)
+        additive = (n_units - 1 - r) * unit + (n_times - 1 - r) * time
+        return panel.n_obs - panel.n_covariates - r * (n_units + n_times - r) - level - additive
 
     # ------------------------------------------------------------------
     # Helpers
@@ -284,5 +293,5 @@ class LinearIFE(IFEEstimator):
             results,
             params=pd.Series(beta, index=results.params.index),
             bias_correction=self.bias_correction,
-            fit_meta={**results.fit_meta, "params_uncorrected": results.params},
+            params_uncorrected=results.params,
         )

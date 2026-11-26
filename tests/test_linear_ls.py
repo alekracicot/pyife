@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -88,7 +90,7 @@ def test_noiseless_interactive_effects_recover_beta() -> None:
     panel = panel_from_grid(outcome, covariates)
     fit = LinearIFE(n_factors=rank, tol=1e-10, max_iter=200).fit(panel)
     np.testing.assert_allclose(fit.params, beta, atol=1e-6)
-    assert fit.fit_meta["converged"]
+    assert fit.converged
     assert fit.factors.shape == (n_times, rank)
     assert fit.loadings.shape == (n_units, rank)
     gram = fit.factors.T @ fit.factors / n_times
@@ -147,7 +149,7 @@ def test_unbalanced_additive_effects_recover_beta() -> None:
             max_iter=400,
         ).fit(panel)
         np.testing.assert_allclose(fit.params, beta, atol=1e-5)
-        assert fit.fit_meta["converged"]
+        assert fit.converged
         assert fit.ssr < 1e-8
         assert np.isfinite(fit.cov).all()
         if unit:
@@ -259,8 +261,8 @@ def test_weighted_fit_meets_its_first_order_conditions(unit: bool, time: bool) -
     panel = panel_from_grid(outcome, covariates, random_mask(rng, 25, 20, 0.2))
     weights = np.exp(rng.uniform(-7, 7, panel.n_obs))  # spread over six orders of magnitude
     model = LinearIFE(1, additive_unit_fe=unit, additive_time_fe=time, tol=1e-10, max_iter=2000)
-    fit = model.set_params(cov_type=None).fit(with_weights(panel, weights))
-    assert fit.fit_meta["converged"]
+    fit = replace(model, cov_type=None).fit(with_weights(panel, weights))
+    assert fit.converged
     score = np.zeros((panel.n_units, panel.n_times))
     score[panel.unit_codes, panel.time_codes] = weights * fit.resid
     scale = np.abs(score).max()

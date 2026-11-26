@@ -172,12 +172,6 @@ def iterative_least_squares(
     LSFit
         The solution and its diagnostics.
     """
-    if n_factors < 0:
-        raise ValueError("n_factors must be >= 0")
-    if max_iter < 1:
-        raise ValueError("max_iter must be >= 1")
-    if tol <= 0:
-        raise ValueError("tol must be positive")
     intercept = intercept or unit or time
     settings = {
         "n_factors": n_factors,

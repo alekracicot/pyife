@@ -1,6 +1,5 @@
 """pyife: interactive fixed effects for large panel and network data."""
 
-from pyife.base import IFEEstimator
 from pyife.exceptions import ConvergenceWarning
 from pyife.factors import (
     ObservedFactorR2,
@@ -17,7 +16,6 @@ __all__ = [
     "ConvergenceWarning",
     "DemeanInfo",
     "FactorSelection",
-    "IFEEstimator",
     "IFEResults",
     "LinearIFE",
     "ObservedFactorR2",

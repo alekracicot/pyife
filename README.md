@@ -67,7 +67,6 @@ plot_scree(fit)
 ```text
 src/pyife/
   panel.py               PanelData: long-format panel, dense views, within transform
-  base.py                IFEEstimator: settings shared by every estimator
   results.py             IFEResults, with statsmodels names
   covariance.py          every cov_type, from an estimator's scores and bread
   resampling.py          unit bootstrap and split-panel jackknife

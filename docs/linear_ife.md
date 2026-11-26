@@ -356,7 +356,7 @@ Time is split into contiguous halves so serial dependence stays intact. Each
 half must still have more than $R$ units and periods.
 
 Both report the covariance of the uncorrected estimator, which has the same
-limit (Bai Thm. 4). The raw estimate is `fit_meta["params_uncorrected"]`.
+limit (Bai Thm. 4). The raw estimate is `params_uncorrected`.
 
 ### 4.4 Bootstrap
 

@@ -192,7 +192,7 @@ def test_bias_correction_is_exact_without_noise(method: str, missing: float) -> 
     model = LinearIFE(1, intercept=False, bias_correction=method, tol=1e-12, max_iter=5000)
     fit = model.fit(panel)
     np.testing.assert_allclose(fit.params, beta, atol=1e-6)
-    np.testing.assert_allclose(fit.fit_meta["params_uncorrected"], beta, atol=1e-6)
+    np.testing.assert_allclose(fit.params_uncorrected, beta, atol=1e-6)
     assert fit.bias_correction == method
 
 

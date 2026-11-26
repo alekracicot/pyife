@@ -37,13 +37,14 @@ Adding another runtime dependency needs a reason in the pull request.
   `Λ`-style names are fine where they match the paper.
 - **Dataclasses:** use them for plain records of values with no invariants
   (`PanelSpec`, `DemeanInfo`, `IFEResults`, `LSFit`). Use `frozen=True`
-  for configuration. Use a regular class when the constructor validates input
-  or computes derived state (`PanelData`, estimators).
-- **Estimators:** constructor arguments are settings; `fit(panel)` takes
-  data only and returns an `IFEResults`. No `**kwargs` that are silently
-  ignored. Analytic standard errors come from `scores_and_bread(results)`,
-  and the bootstrap and jackknife refit through `clone()`, so a new estimator
-  gets every `cov_type` and both resampling methods for free.
+  for configuration. Use a regular class when the constructor computes
+  derived state (`PanelData`).
+- **Estimators:** frozen dataclasses of settings, checked in
+  `__post_init__`. `fit(panel)` takes data only, returns an `IFEResults`, and
+  leaves the model unchanged. Analytic standard errors come from
+  `scores_and_bread(results)`, and the bootstrap and jackknife refit copies
+  made with `dataclasses.replace`, so a new estimator gets every `cov_type`
+  and both resampling methods for free.
 - **Planned features** appear only in the status table in `docs/README.md`.
   Do not add stub classes, options, or columns for them; add the code when
   the feature is built.

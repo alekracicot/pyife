@@ -150,8 +150,8 @@ def fit_linear_ife(
     estimate = Estimate(
         beta_hat=result.params.to_numpy(),
         se=_bse(result),
-        converged=bool(result.fit_meta["converged"]),
-        n_iter=float(result.fit_meta["n_iter"]),
+        converged=result.converged,
+        n_iter=float(result.n_iter),
         seconds=time.perf_counter() - started,
     )
     return estimate, result

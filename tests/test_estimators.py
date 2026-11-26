@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError, replace
+
 import pytest
 from simulate import ife_panel
 
@@ -25,21 +27,18 @@ def test_start_must_match_the_covariates() -> None:
         LinearIFE(start=[1.0, 2.0]).fit(panel)  # type: ignore[arg-type]
 
 
-def test_set_params_checks_names_and_values() -> None:
+def test_replace_checks_values_and_fit_leaves_the_model_alone() -> None:
     model = LinearIFE(n_factors=3)
-    model.set_params(n_factors=1, start="ols")
-    assert model.get_params()["n_factors"] == 1
-    assert model.start == "ols"
-    with pytest.raises(ValueError, match="Invalid parameters: fit"):
-        model.set_params(fit=1)
+    other = replace(model, n_factors=1, start="ols")
+    assert (other.n_factors, other.start, model.n_factors) == (1, "ols", 3)
     with pytest.raises(ValueError, match="start"):
-        model.set_params(start="random")
-    assert model.start == "ols"
-
-
-def test_summary_requires_fit() -> None:
-    with pytest.raises(RuntimeError, match="fit"):
-        LinearIFE().summary()
+        replace(model, start="random")
+    with pytest.raises(FrozenInstanceError):
+        model.n_factors = 2  # type: ignore[misc]
+    panel, _ = ife_panel(0)
+    before = vars(model).copy()
+    model.fit(panel)
+    assert vars(model) == before
 
 
 @pytest.mark.parametrize("cov_type", ["nonrobust", None])

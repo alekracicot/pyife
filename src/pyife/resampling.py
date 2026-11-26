@@ -13,6 +13,7 @@ Both work for any estimator, because they only refit a copy of
 
 from __future__ import annotations
 
+import dataclasses
 import warnings
 from typing import TYPE_CHECKING
 
@@ -34,7 +35,7 @@ def unit_bootstrap(results: IFEResults, *, reps: int, seed: int | None) -> np.nd
     if reps < 2:
         raise ValueError("reps must be >= 2")
     panel = results.panel
-    model = results.model.clone(cov_type=None)
+    model = dataclasses.replace(results.model, cov_type=None)
     rng = np.random.default_rng(seed)
     counts = np.bincount(panel.unit_codes, minlength=panel.n_units)
     rows_of = np.split(np.argsort(panel.unit_codes, kind="stable"), np.cumsum(counts)[:-1])
@@ -71,7 +72,7 @@ def split_panel_jackknife(results: IFEResults) -> np.ndarray:
     halves keep serial dependence intact.
     """
     panel = results.panel
-    model = results.model.clone(cov_type=None, bias_correction=None)
+    model = dataclasses.replace(results.model, cov_type=None, bias_correction=None)
 
     def mean_of_halves(first: np.ndarray) -> np.ndarray:
         fits = [model.fit(panel.subset(rows)).params.to_numpy() for rows in (first, ~first)]

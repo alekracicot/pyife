@@ -73,18 +73,12 @@ def test_non_convergence_warns() -> None:
     panel, _ = ife_panel(3, r=2)
     with pytest.warns(ConvergenceWarning, match="max_iter"):
         fit = LinearIFE(n_factors=2, max_iter=1).fit(panel)
-    assert not fit.fit_meta["converged"]
+    assert not fit.converged
 
 
 def test_unknown_bias_correction_is_rejected() -> None:
     with pytest.raises(ValueError, match="bias_correction"):
         LinearIFE(bias_correction="spj")  # type: ignore[arg-type]
-
-
-def test_get_params_round_trips_new_settings() -> None:
-    model = LinearIFE(2, cov_type="bootstrap", cov_kwds={"reps": 50}, bias_correction="jackknife")
-    clone = LinearIFE(**model.get_params())
-    assert clone.get_params() == model.get_params()
 
 
 def test_predict_matches_fitted_values_and_fills_missing_cells() -> None:
