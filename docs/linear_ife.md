@@ -1,4 +1,4 @@
-# Linear IFE: least squares (`LinearIFE`, `method="ls"`)
+# Linear IFE: least squares (`LinearIFE`)
 
 **Status:** implemented. Balanced and unbalanced panels, optional additive
 unit and time effects, any $R \ge 0$. Standard errors from Bai's full $Z$
@@ -492,7 +492,7 @@ uv run python benchmarks/benchmark.py   # report: benchmarks/output/report.md
 | Feature | Reference | Note |
 |---------|-----------|------|
 | Dynamic estimator | Moon & Weidner (2017) | `"dynamic"` corrects the bias of the static estimator; the extra $M_\Lambda$ projection of `xtife` `method="dynamic"` is not implemented |
-| Nuclear-norm and two-step | Moon & Weidner (2018) | Planned as `method="nuclear"` and `"two_step"`; they raise `NotImplementedError` |
+| Nuclear-norm and two-step | Moon & Weidner (2018) | Planned |
 | Prediction intervals | | `predict` returns point predictions |
 
 ## References

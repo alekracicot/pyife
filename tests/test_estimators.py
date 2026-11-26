@@ -1,36 +1,14 @@
-"""Tests for the estimator API: settings, planned methods, and the summary table."""
+"""Tests for the estimator API: settings and the summary table."""
 
 from __future__ import annotations
 
-import pandas as pd
 import pytest
 from simulate import ife_panel
 
 from pyife import LinearIFE, PanelData
-from pyife.nonlinear import NonlinearIFE, PoissonIFE
-
-
-def _panel() -> PanelData:
-    rows = [
-        {"i": 0, "t": 0, "y": 1.0, "x": 0.5},
-        {"i": 0, "t": 1, "y": 2.0, "x": 1.0},
-        {"i": 1, "t": 0, "y": 0.0, "x": -0.5},
-        {"i": 1, "t": 1, "y": 1.0, "x": 0.0},
-    ]
-    return PanelData.from_long(
-        pd.DataFrame(rows), unit="i", time="t", outcome="y", covariates=["x"]
-    )
-
-
-@pytest.mark.parametrize("method", ["nuclear", "two_step"])
-def test_planned_methods_raise_at_construction(method: str) -> None:
-    with pytest.raises(NotImplementedError, match="use method='ls'"):
-        LinearIFE(n_factors=2, method=method)  # type: ignore[arg-type]
 
 
 def test_unknown_settings_are_rejected() -> None:
-    with pytest.raises(ValueError, match="method"):
-        LinearIFE(method="svd")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="start"):
         LinearIFE(start="random")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="bias_lags"):
@@ -57,16 +35,6 @@ def test_set_params_checks_names_and_values() -> None:
     with pytest.raises(ValueError, match="start"):
         model.set_params(start="random")
     assert model.start == "ols"
-
-
-def test_nonlinear_stubs_raise_and_clone() -> None:
-    poisson = PoissonIFE(n_factors=1)
-    assert poisson.link == "poisson"
-    assert poisson.clone(n_factors=2).n_factors == 2
-    logit = NonlinearIFE(link="logit")
-    for call in (logit.fit, logit.predict, logit.average_partial_effects):
-        with pytest.raises(NotImplementedError, match="LinearIFE"):
-            call(_panel())
 
 
 def test_summary_requires_fit() -> None:

@@ -8,7 +8,7 @@ Y_{it} = X_{it}'\beta + \alpha_i + \gamma_t + \lambda_i' f_t + \varepsilon_{it}
 $$
 
 **Status.** Linear IFE by least squares (Bai 2009) is implemented:
-`LinearIFE(method="ls")` handles balanced and unbalanced panels, observation
+`LinearIFE` handles balanced and unbalanced panels, observation
 weights, and optional additive unit and time effects. It reports nonrobust,
 heteroskedasticity-robust, one- or two-way clustered, HAC, Driscoll–Kraay, or
 bootstrap standard errors, offers analytic, dynamic, and jackknife bias
@@ -80,7 +80,6 @@ src/pyife/
   selection.py           select_n_factors: choosing R
   factors.py             factor standard errors, varimax, observed-factor R²
   plotting.py            diagnostic plots (optional, needs matplotlib)
-  nonlinear.py           NonlinearIFE, PoissonIFE: planned, not implemented
 tests/                   unit tests
 benchmarks/              Monte Carlo against the truth and R
 docs/                    API, method notes, notation, papers

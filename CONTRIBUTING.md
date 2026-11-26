@@ -44,9 +44,9 @@ Adding another runtime dependency needs a reason in the pull request.
   ignored. Analytic standard errors come from `scores_and_bread(results)`,
   and the bootstrap and jackknife refit through `clone()`, so a new estimator
   gets every `cov_type` and both resampling methods for free.
-- **Unimplemented features** raise `NotImplementedError` with a message
-  that says what to use instead. In the docs they appear only in the status
-  table and in each page's "Not implemented" section.
+- **Planned features** appear only in the status table in `docs/README.md`.
+  Do not add stub classes, options, or columns for them; add the code when
+  the feature is built.
 - **Docs:** a method is documented in `docs/` once it is implemented: model,
   pseudocode that matches the code, references to paper sections and
   equations, and how it is validated. Math uses GitHub syntax (`$...$` and

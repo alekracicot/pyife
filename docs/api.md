@@ -1,7 +1,6 @@
 # API
 
-What you can call today. Everything here is implemented. The last section
-lists the names that exist but raise `NotImplementedError`.
+What you can call today. Everything here is implemented.
 
 ```python
 import numpy as np
@@ -69,8 +68,6 @@ PanelData.from_long(
     *,
     unit, time, outcome,       # column names
     covariates=(),             # regressor columns
-    exposure=None,             # count-model exposure column
-    log_exposure=False,        # True if exposure is already log(o_it)
     weights=None,              # observation weight column
 )
 ```
@@ -80,11 +77,11 @@ PanelData.from_long(
 | `n_obs`, `n_units`, `n_times`, `n_covariates` | Sizes |
 | `units`, `times` | Labels in code order (units by first appearance, times sorted) |
 | `is_balanced`, `balance_ratio` | Whether all $N \times T$ cells are observed, and the share that are |
-| `y`, `X`, `exposure`, `weights` | Long arrays in row order. `exposure` is $\log o_{it}$ |
+| `y`, `X`, `weights` | Long arrays in row order |
 | `unit_codes`, `time_codes` | Integer code of each row |
 | `observation_mask()` | Boolean $N \times T$ |
 | `to_dense(values, fill=nan)` | Scatter a long array to $N \times T$ or $N \times T \times K$ |
-| `to_dense_outcome()`, `to_dense_covariates()`, `to_dense_offset()` | Dense views of `y`, `X`, `exposure` |
+| `to_dense_outcome()`, `to_dense_covariates()` | Dense views of `y` and `X` |
 | `demean(values, *, unit, time, intercept, weights, return_info)` | Within transform. Same type as the input (array, Series, DataFrame) |
 | `restore(demeaned, info)` | Inverse of `demean` |
 | `subset(rows)` | Panel of selected rows (mask or positions); codes are rebuilt |
@@ -99,7 +96,6 @@ means until they converge.
 LinearIFE(
     n_factors=1,               # R; 0 gives pooled OLS or the FE within estimator
     *,
-    method="ls",               # "nuclear" and "two_step" are planned and raise
     intercept=True,            # μ; unit or time effects already contain it
     additive_unit_fe=False,    # α_i
     additive_time_fe=False,    # γ_t
@@ -206,14 +202,3 @@ Each function draws on `ax` (a new figure when None) and returns the axes.
 
 Factors are identified only up to rotation: read the space they span, not
 one factor alone.
-
-## Not implemented
-
-These names exist so the interface is fixed. Calling them raises
-`NotImplementedError`.
-
-| Name | Planned method |
-|------|----------------|
-| `LinearIFE(method="nuclear")`, `LinearIFE(method="two_step")` | Moon & Weidner (2018) |
-| `pyife.nonlinear.NonlinearIFE(link=...)`, its `predict` and `average_partial_effects` | Chen, Fernández-Val & Weidner (2021); Zeleneev & Zhang (2025) |
-| `pyife.nonlinear.PoissonIFE` | Same, with `link="poisson"` and the exposure offset |

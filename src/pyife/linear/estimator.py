@@ -1,11 +1,9 @@
 """Linear interactive fixed effects estimator.
 
-``method="ls"`` is Bai (2009) least squares, solved in
-:mod:`pyife.linear.solver`. Its scores use Bai's ``Z``
-(:mod:`pyife.linear.projection`), the shared :mod:`pyife.covariance` turns
-them into any covariance, and :mod:`pyife.linear.bias` holds the analytic
-bias corrections. The nuclear-norm and two-step estimators (Moon & Weidner
-2018) are planned as ``method="nuclear"`` and ``"two_step"``. See
+Bai (2009) least squares, solved in :mod:`pyife.linear.solver`. Its scores
+use Bai's ``Z`` (:mod:`pyife.linear.projection`), the shared
+:mod:`pyife.covariance` turns them into any covariance, and
+:mod:`pyife.linear.bias` holds the analytic bias corrections. See
 ``docs/linear_ife.md``.
 """
 
@@ -29,10 +27,7 @@ from pyife.panel import PanelData
 from pyife.resampling import split_panel_jackknife
 from pyife.results import IFEResults
 
-LinearMethod = Literal["ls"]
 Start = Literal["best", "ols", "zero"]
-_METHODS = ("ls",)
-_PLANNED_METHODS = ("nuclear", "two_step")
 _STARTS = ("best", "ols", "zero")
 
 
@@ -52,9 +47,6 @@ class LinearIFE(IFEEstimator):
     n_factors
         Number of interactive factors ``R``. ``0`` gives pooled OLS, or the
         within estimator when additive effects are on.
-    method
-        Solver: ``"ls"``. ``"nuclear"`` and ``"two_step"`` are planned and
-        raise :class:`NotImplementedError`.
     intercept, additive_unit_fe, additive_time_fe
         Include ``μ``, ``α_i``, ``γ_t``. Unit or time effects contain ``μ``.
     cov_type, cov_kwds
@@ -97,7 +89,6 @@ class LinearIFE(IFEEstimator):
         self,
         n_factors: int = 1,
         *,
-        method: LinearMethod = "ls",
         intercept: bool = True,
         additive_unit_fe: bool = False,
         additive_time_fe: bool = False,
@@ -122,17 +113,10 @@ class LinearIFE(IFEEstimator):
             tol=tol,
             random_state=random_state,
         )
-        if method in _PLANNED_METHODS:
-            raise NotImplementedError(
-                f"LinearIFE(method={method!r}) is planned but not implemented yet; use method='ls'."
-            )
-        if method not in _METHODS:
-            raise ValueError(f"Unknown method: {method!r}. Expected one of {_METHODS}.")
         if isinstance(start, str) and start not in _STARTS:
             raise ValueError(f"Unknown start: {start!r}. Expected one of {_STARTS} or an array.")
         if bias_lags < 0:
             raise ValueError("bias_lags must be >= 0")
-        self.method = method
         self.bias_lags = bias_lags
         self.start = start
 
@@ -199,7 +183,6 @@ class LinearIFE(IFEEstimator):
         params = super().get_params(deep=deep)
         params.update(
             {
-                "method": self.method,
                 "bias_lags": self.bias_lags,
                 "start": self.start,
             }

@@ -14,7 +14,6 @@ alias table maps them.
 | $\beta \in \mathbb{R}^K$ | Slopes | `params` |
 | $\mathcal{O}$ | Observed $(i, t)$ cells | `observation_mask()` |
 | $w_{it}$ | Observation weight | `weights` |
-| $o_{it} > 0$ | Exposure for count models; enters as $\log o_{it}$ | `exposure` |
 
 A panel is **balanced** when $\lvert\mathcal{O}\rvert = NT$. pyife stores one
 row per observed cell and builds dense $N \times T$ arrays on demand.

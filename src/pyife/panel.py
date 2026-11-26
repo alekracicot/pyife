@@ -3,7 +3,7 @@
 Notation follows ``docs/notation.md``:
 
 * Units ``i = 1, …, N`` and time periods ``t = 1, …, T``.
-* Outcome ``Y_it``, covariates ``X_it``, optional exposure/offset ``o_it``.
+* Outcome ``Y_it`` and covariates ``X_it``.
 * Multiplicative factors ``λ_i' f_t`` and optional additive FEs ``α_i``, ``γ_t``.
 """
 
@@ -150,13 +150,6 @@ class PanelSpec:
         Dependent variable column (``Y_it``).
     covariates
         Regressor columns (``X_it``). Empty means no regressors.
-    exposure
-        Optional exposure or offset column for count models. Read as raw
-        ``o_it`` when ``log_exposure`` is False, or as ``log(o_it)`` when it
-        is True.
-    log_exposure
-        If True, ``exposure`` already holds ``log(o_it)``. If False, the raw
-        exposure is logged internally.
     weights
         Optional observation weight column.
     """
@@ -165,8 +158,6 @@ class PanelSpec:
     time: str
     outcome: str
     covariates: tuple[str, ...] = ()
-    exposure: str | None = None
-    log_exposure: bool = False
     weights: str | None = None
 
 
@@ -195,8 +186,6 @@ class PanelData:
 
     def __init__(self, frame: pd.DataFrame, spec: PanelSpec) -> None:
         required = [spec.unit, spec.time, spec.outcome, *spec.covariates]
-        if spec.exposure is not None:
-            required.append(spec.exposure)
         if spec.weights is not None:
             required.append(spec.weights)
 
@@ -207,7 +196,7 @@ class PanelData:
             raise ValueError("Duplicate (unit, time) pairs are not allowed")
         if frame[required].isna().any().any():
             raise ValueError(
-                "Observed rows contain NaN in outcome/covariates/exposure/weights; "
+                "Observed rows contain NaN in outcome/covariates/weights; "
                 "drop or impute before constructing PanelData"
             )
 
@@ -230,8 +219,6 @@ class PanelData:
         time: str,
         outcome: str,
         covariates: Sequence[str] = (),
-        exposure: str | None = None,
-        log_exposure: bool = False,
         weights: str | None = None,
     ) -> PanelData:
         """Build a panel from a long-format table.
@@ -240,7 +227,7 @@ class PanelData:
         ----------
         data
             DataFrame, or a mapping of column name to values.
-        unit, time, outcome, covariates, exposure, log_exposure, weights
+        unit, time, outcome, covariates, weights
             Column roles. See :class:`PanelSpec`.
 
         Returns
@@ -253,8 +240,6 @@ class PanelData:
             time=time,
             outcome=outcome,
             covariates=tuple(covariates),
-            exposure=exposure,
-            log_exposure=log_exposure,
             weights=weights,
         )
         return cls(frame=pd.DataFrame(data), spec=spec)
@@ -317,24 +302,6 @@ class PanelData:
         if not self.spec.covariates:
             return _read_only(np.empty((self.n_obs, 0), dtype=float))
         return _read_only(self.frame.loc[:, list(self.spec.covariates)].to_numpy(dtype=float))
-
-    @cached_property
-    def exposure(self) -> np.ndarray | None:
-        """Log exposure ``log(o_it)``, shape ``(n_obs,)``, or None. Read once and read-only.
-
-        Raises
-        ------
-        ValueError
-            If a raw exposure is not strictly positive.
-        """
-        if self.spec.exposure is None:
-            return None
-        values = self.frame[self.spec.exposure].to_numpy(dtype=float)
-        if self.spec.log_exposure:
-            return _read_only(values)
-        if np.any(values <= 0):
-            raise ValueError("Raw exposure must be strictly positive")
-        return _read_only(np.log(values))
 
     @cached_property
     def weights(self) -> np.ndarray | None:
@@ -402,13 +369,6 @@ class PanelData:
     def to_dense_covariates(self, fill: float = np.nan) -> np.ndarray:
         """Return ``X`` as an ``(N, T, K)`` array; unobserved cells are ``fill``."""
         return self.to_dense(self.X, fill=fill)
-
-    def to_dense_offset(self, fill: float = 0.0) -> np.ndarray:
-        """Return the log exposure as ``(N, T)``; unobserved cells are ``fill``."""
-        offset = np.full((self.n_units, self.n_times), fill, dtype=float)
-        if self.exposure is not None:
-            offset[self.unit_codes, self.time_codes] = self.exposure
-        return offset
 
     def subset(self, rows: np.ndarray) -> PanelData:
         """Panel of the selected rows: a boolean mask or positions in ``frame``.
@@ -655,8 +615,7 @@ class PanelData:
         return (
             f"PanelData(N={self.n_units}, T={self.n_times}, n_obs={self.n_obs}, "
             f"K={self.n_covariates}, balanced={self.is_balanced}, "
-            f"balance={self.balance_ratio:.3f}, "
-            f"exposure={'yes' if self.spec.exposure else 'no'})"
+            f"balance={self.balance_ratio:.3f})"
         )
 
     def __repr__(self) -> str:
