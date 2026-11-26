@@ -56,8 +56,19 @@ def _fit(panel: PanelData, effects: dict[str, bool]):
 def _corrected(panel: PanelData, effects: dict[str, bool], **kwargs) -> tuple[np.ndarray, object]:
     fit = _fit(panel, effects)
     z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
+    x = panel.X
+    if effects["intercept"]:
+        x = panel.demean(x, unit=effects["unit"], time=effects["time"], intercept=True)
     beta = analytic_bias_correction(
-        panel, fit.params.to_numpy(), fit.loadings, fit.factors, fit.resid, z, **effects, **kwargs
+        panel.to_dense(x, fill=0.0),
+        panel.to_dense(fit.resid, fill=0.0),
+        panel.observation_mask(),
+        fit.params.to_numpy(),
+        fit.loadings,
+        fit.factors,
+        z,
+        **effects,
+        **kwargs,
     )
     return beta, fit
 

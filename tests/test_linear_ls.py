@@ -11,7 +11,12 @@ import statsmodels.api as sm
 from simulate import panel_from_grid, random_mask, with_weights
 
 from pyife import LinearIFE
-from pyife.linear.solver import accelerated_fixed_point, factor_step, iterative_least_squares
+from pyife.linear.solver import (
+    Sample,
+    accelerated_fixed_point,
+    factor_step,
+    iterative_least_squares,
+)
 
 
 def test_r0_matches_ols_and_reports_standard_errors() -> None:
@@ -21,7 +26,13 @@ def test_r0_matches_ols_and_reports_standard_errors() -> None:
     outcome = np.einsum("ntk,k->nt", covariates, beta) + rng.normal(size=(6, 5))
     panel = panel_from_grid(outcome, covariates)
     fit = iterative_least_squares(
-        panel, n_factors=0, unit=False, time=False, intercept=False, tol=1e-10, max_iter=5
+        Sample(panel.y, panel.X, panel.cells, panel.shape),
+        n_factors=0,
+        unit=False,
+        time=False,
+        intercept=False,
+        tol=1e-10,
+        max_iter=5,
     )
     estimate, *_ = np.linalg.lstsq(panel.X, panel.y, rcond=None)
     residual = panel.y - panel.X @ estimate
@@ -48,7 +59,13 @@ def test_r0_two_way_recovers_additive_effects() -> None:
     outcome = covariates[:, :, 0] * beta[0] + alpha[:, None] + gamma[None, :] + 0.4
     panel = panel_from_grid(outcome, covariates)
     fit = iterative_least_squares(
-        panel, n_factors=0, unit=True, time=True, intercept=True, tol=1e-12, max_iter=5
+        Sample(panel.y, panel.X, panel.cells, panel.shape),
+        n_factors=0,
+        unit=True,
+        time=True,
+        intercept=True,
+        tol=1e-12,
+        max_iter=5,
     )
     np.testing.assert_allclose(fit.beta, beta, atol=1e-8)
     assert fit.unit_fe is not None and fit.time_fe is not None
@@ -64,7 +81,13 @@ def test_factor_normalization_and_rank_one_fit() -> None:
     outcome = rng.normal(size=(8, 6))
     panel = panel_from_grid(outcome)
     fit = iterative_least_squares(
-        panel, n_factors=1, unit=False, time=False, intercept=False, tol=1e-10, max_iter=5
+        Sample(panel.y, panel.X, panel.cells, panel.shape),
+        n_factors=1,
+        unit=False,
+        time=False,
+        intercept=False,
+        tol=1e-10,
+        max_iter=5,
     )
     scale = fit.factors.T @ fit.factors / panel.n_times
     np.testing.assert_allclose(scale, np.eye(1), atol=1e-10)

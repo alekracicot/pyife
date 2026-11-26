@@ -22,16 +22,16 @@ from __future__ import annotations
 
 import numpy as np
 
-from pyife.panel import PanelData
 from pyife.projection import inverse_grams, project_out, with_ones
 
 
 def analytic_bias_correction(
-    panel: PanelData,
+    x: np.ndarray,
+    e: np.ndarray,
+    mask: np.ndarray,
     beta: np.ndarray,
     loadings: np.ndarray,
     factors: np.ndarray,
-    resid: np.ndarray,
     z: np.ndarray,
     *,
     unit: bool,
@@ -42,19 +42,22 @@ def analytic_bias_correction(
 ) -> np.ndarray:
     """Bias-corrected ``β† = β̂ + D̂⁻¹ (b/N + c/T + b₁/T)``, with ``D̂ = Z'Z / NT``.
 
-    Works on balanced and unbalanced panels. ``X`` enters within-transformed
-    when the model has additive effects (Bai 2009, §8). See
-    :func:`bias_numerators` for ``b``, ``c`` and ``b₁``.
+    Works on balanced and unbalanced panels. See :func:`bias_numerators` for
+    ``b``, ``c`` and ``b₁``.
 
     Parameters
     ----------
-    panel
-        The panel the model was fitted on.
-    beta, loadings, factors, resid
-        The fit: ``β̂`` ``(K,)``, ``Λ`` ``(N, R)``, ``F`` ``(T, R)``, and the
-        residuals in ``panel`` row order.
+    x
+        Regressors ``(N, T, K)``, zero at unobserved cells. Within-transformed
+        when the model has additive effects (Bai 2009, §8).
+    e
+        Residuals ``(N, T)``, zero at unobserved cells.
+    mask
+        Observed cells ``(N, T)``.
+    beta, loadings, factors
+        The fit: ``β̂`` ``(K,)``, ``Λ`` ``(N, R)``, and ``F`` ``(T, R)``.
     z
-        Bai's ``Z``, ``(n_obs, K)``.
+        Bai's ``Z`` on the observed cells, ``(n_obs, K)``.
     unit, time, intercept
         The additive effects in the model.
     lags
@@ -70,15 +73,10 @@ def analytic_bias_correction(
     """
     if beta.size == 0 or factors.shape[1] == 0:
         return beta.copy()
-    covariates = panel.X
-    if intercept or unit or time:
-        covariates = panel.demean(covariates, unit=unit, time=time, intercept=True)
-    x = panel.to_dense(np.asarray(covariates, dtype=float), fill=0.0)
-    e = panel.to_dense(np.asarray(resid, dtype=float), fill=0.0)
     b, c, b1 = bias_numerators(
         x,
         e,
-        panel.observation_mask(),
+        mask,
         loadings,
         factors,
         unit=unit,
@@ -87,8 +85,7 @@ def analytic_bias_correction(
         lags=lags,
         dynamic=dynamic,
     )
-    n_units, n_times = panel.n_units, panel.n_times
-    z = np.asarray(z, dtype=float).reshape(panel.n_obs, -1)
+    n_units, n_times = mask.shape
     d = z.T @ z / (n_units * n_times)
     return beta + np.linalg.solve(d, b / n_units + c / n_times + b1 / n_times)
 

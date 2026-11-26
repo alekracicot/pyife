@@ -20,7 +20,7 @@ import pandas as pd
 from pyife.covariance import CovType, check_cov_type
 from pyife.exceptions import ConvergenceWarning
 from pyife.linear.bias import analytic_bias_correction
-from pyife.linear.solver import LSFit, iterative_least_squares
+from pyife.linear.solver import LSFit, Sample, iterative_least_squares
 from pyife.panel import PanelData
 from pyife.projection import project_out, with_ones
 from pyife.resampling import split_panel_jackknife
@@ -250,9 +250,10 @@ class LinearIFE:
         else:
             starts = [np.asarray(self.start, dtype=float)]
         weights = np.ones(panel.n_obs) if panel.weights is None else panel.weights
+        sample = Sample(panel.y, panel.X, panel.cells, panel.shape, panel.weights)
         fits = [
             iterative_least_squares(
-                panel,
+                sample,
                 n_factors=self.n_factors,
                 **self._effects(),
                 tol=self.tol,
@@ -277,12 +278,19 @@ class LinearIFE:
                     "The analytic bias correction does not take weights. "
                     "Use bias_correction='jackknife'."
                 )
+            panel = results.panel
+            x = panel.X
+            if self.intercept or self.additive_unit_fe or self.additive_time_fe:
+                x = panel.demean(
+                    x, unit=self.additive_unit_fe, time=self.additive_time_fe, intercept=True
+                )
             beta = analytic_bias_correction(
-                results.panel,
+                panel.to_dense(x, fill=0.0),
+                panel.to_dense(results.resid, fill=0.0),
+                panel.observation_mask(),
                 results.params.to_numpy(),
                 results.loadings,
                 results.factors,
-                results.resid,
                 self._z(results),
                 **self._effects(),
                 lags=self.bias_lags,

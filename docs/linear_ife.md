@@ -104,10 +104,9 @@ the "dotted" variables). $P = (X'X)^{-1}X'$ is computed once.
 
 ```text
 intercept = intercept or unit or time
-y, X = panel.y, panel.X
+y, X = sample.y, sample.X                     # arrays from PanelData
 if intercept:
-    y = panel.demean(y, unit, time, intercept=True)   # within transform, once
-    X = panel.demean(X, unit, time, intercept=True)
+    y, X = within(y, X, unit, time)           # within transform, once (project_out)
 P = pinv(X)
 β = P y                                       # start: pooled OLS
 

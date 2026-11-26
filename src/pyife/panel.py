@@ -183,6 +183,16 @@ class PanelData:
         """Time code ``0..T-1`` of each row."""
         return self._time_codes
 
+    @property
+    def cells(self) -> np.ndarray:
+        """Flat index of each row in the ``(N, T)`` grid: ``unit_code * T + time_code``."""
+        return self.unit_codes * self.n_times + self.time_codes
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        """``(N, T)``."""
+        return self.n_units, self.n_times
+
     # ------------------------------------------------------------------
     # Dense views
     # ------------------------------------------------------------------

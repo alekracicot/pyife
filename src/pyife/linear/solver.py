@@ -23,13 +23,28 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from pyife.panel import PanelData
-from pyife.projection import project_out
+from pyife.projection import Projection, project_out
 
 # Warm-started factor step: subspace steps until the basis moves less than
 # _SUBSPACE_TOL, else a full SVD. Near the fixed point one or two steps do.
 _SUBSPACE_TOL = 1e-10
 _SUBSPACE_STEPS = 10
+
+
+@dataclass(frozen=True)
+class Sample:
+    """The observed cells of a panel as arrays: the solver's input.
+
+    ``y`` is ``(n_obs,)`` and ``X`` is ``(n_obs, K)``, in row order.
+    ``cells`` is the flat index of each row in the ``(N, T)`` grid,
+    ``unit_code * T + time_code``. ``weights`` is ``(n_obs,)`` or None.
+    """
+
+    y: np.ndarray
+    X: np.ndarray
+    cells: np.ndarray
+    shape: tuple[int, int]
+    weights: np.ndarray | None = None
 
 
 @dataclass
@@ -128,7 +143,7 @@ def _rotated(loadings: np.ndarray, factors: np.ndarray) -> tuple[np.ndarray, np.
 
 
 def iterative_least_squares(
-    panel: PanelData,
+    sample: Sample,
     *,
     n_factors: int,
     unit: bool,
@@ -150,8 +165,8 @@ def iterative_least_squares(
 
     Parameters
     ----------
-    panel
-        Balanced or unbalanced panel.
+    sample
+        The observed cells: balanced or unbalanced.
     n_factors
         Number of factors ``R``.
     unit, time
@@ -183,11 +198,11 @@ def iterative_least_squares(
         "max_iter": max_iter,
         "start": start,
     }
-    if panel.weights is not None:
-        return _weighted_least_squares(panel, **settings)
-    if panel.is_balanced or n_factors == 0:
-        return _complete_least_squares(panel, **settings)
-    return _em_least_squares(panel, **settings)
+    if sample.weights is not None:
+        return _weighted_least_squares(sample, **settings)
+    if sample.cells.size == sample.shape[0] * sample.shape[1] or n_factors == 0:
+        return _complete_least_squares(sample, **settings)
+    return _em_least_squares(sample, **settings)
 
 
 def accelerated_fixed_point(
@@ -246,7 +261,7 @@ def accelerated_fixed_point(
 
 
 def _complete_least_squares(
-    panel: PanelData,
+    sample: Sample,
     *,
     n_factors: int,
     unit: bool,
@@ -261,9 +276,8 @@ def _complete_least_squares(
     The state is ``(β, λ'f)``. A sweep takes the factors of ``Y - Xβ`` and
     then β by least squares on ``Y - λ'f``.
     """
-    outcome, covariates = _estimation_sample(panel, unit=unit, time=time, intercept=intercept)
-    cells = _cells(panel)
-    shape = (panel.n_units, panel.n_times)
+    outcome, covariates = _estimation_sample(sample, unit=unit, time=time, intercept=intercept)
+    cells, shape = sample.cells, sample.shape
     project = _projector(covariates)
     beta = _starting_beta(project, outcome, start)
     k = beta.size
@@ -294,7 +308,7 @@ def _complete_least_squares(
     factors, loadings, singular_values = factor_step(residual_grid(beta), n_factors)
     interactive = loadings @ factors.T
     level, unit_fe, time_fe = _additive_effects(
-        panel, beta, unit=unit, time=time, intercept=intercept
+        sample, beta, unit=unit, time=time, intercept=intercept
     )
     return LSFit(
         beta=beta,
@@ -311,7 +325,7 @@ def _complete_least_squares(
 
 
 def _em_least_squares(
-    panel: PanelData,
+    sample: Sample,
     *,
     n_factors: int,
     unit: bool,
@@ -329,10 +343,8 @@ def _em_least_squares(
     (:func:`_fit_completed`), and takes β by least squares on ``Y - G``. This
     is the update `xtife` uses for an incomplete panel.
     """
-    outcome = np.asarray(panel.y, dtype=float)
-    covariates = np.asarray(panel.X, dtype=float)
-    cells = _cells(panel)
-    shape = (panel.n_units, panel.n_times)
+    outcome, covariates = sample.y, sample.X
+    cells, shape = sample.cells, sample.shape
     project = _projector(covariates)
     beta = _starting_beta(project, outcome, start)
     k = beta.size
@@ -377,7 +389,7 @@ def _em_least_squares(
 
 
 def _weighted_least_squares(
-    panel: PanelData,
+    sample: Sample,
     *,
     n_factors: int,
     unit: bool,
@@ -401,11 +413,8 @@ def _weighted_least_squares(
     (with time effects), and ``Λ F'`` is rotated as :func:`factor_step` does,
     so the split between effects and factors matches the other paths.
     """
-    outcome = np.asarray(panel.y, dtype=float)
-    covariates = np.asarray(panel.X, dtype=float)
-    weights = panel.weights
-    cells = _cells(panel)
-    n_units, n_times, r = panel.n_units, panel.n_times, n_factors
+    outcome, covariates, weights, cells = sample.y, sample.X, sample.weights, sample.cells
+    (n_units, n_times), r = sample.shape, n_factors
     grid_weights = np.zeros(n_units * n_times)
     grid_weights[cells] = weights
     grid_weights = grid_weights.reshape(n_units, n_times)
@@ -566,21 +575,43 @@ def _projector(covariates: np.ndarray, weights: np.ndarray | None = None) -> np.
     return np.linalg.pinv(covariates * root[:, None]) * root
 
 
-def _cells(panel: PanelData) -> np.ndarray:
-    """Flat index of each observed row in the ``(N, T)`` grid."""
-    return panel.unit_codes * panel.n_times + panel.time_codes
-
-
 def _estimation_sample(
-    panel: PanelData, *, unit: bool, time: bool, intercept: bool
+    sample: Sample, *, unit: bool, time: bool, intercept: bool
 ) -> tuple[np.ndarray, np.ndarray]:
     """Outcome and covariates in row order, within-transformed when requested."""
-    outcome, covariates = panel.y, panel.X
     if not intercept:
-        return outcome, covariates
-    outcome = panel.demean(outcome, unit=unit, time=time, intercept=True)
-    covariates = panel.demean(covariates, unit=unit, time=time, intercept=True)
-    return np.asarray(outcome, dtype=float), np.asarray(covariates, dtype=float)
+        return sample.y, sample.X
+    values = np.column_stack([sample.y, sample.X])
+    within = _additive_fit(sample, values, unit=unit, time=time).resid
+    within = within.reshape(-1, values.shape[1])[sample.cells]
+    return within[:, 0], within[:, 1:]
+
+
+def _additive_fit(sample: Sample, values: np.ndarray, *, unit: bool, time: bool) -> Projection:
+    """Fit unit and time means of long ``values`` ``(n_obs, K)``, or their grand mean.
+
+    Means run over the observed cells. Two-way means alternate until flat.
+    """
+    n_units, n_times = sample.shape
+    grid = np.zeros((n_units * n_times, values.shape[1]))
+    grid[sample.cells] = values
+    mask = np.zeros(n_units * n_times)
+    mask[sample.cells] = 1.0
+    fit = project_out(
+        grid.reshape(n_units, n_times, -1),
+        mask.reshape(n_units, n_times),
+        np.ones((n_times, int(unit))),
+        np.ones((n_units, int(time))),
+        constant=not (unit or time),
+        tol=1e-12,
+        max_sweeps=1000,
+    )
+    if not fit.converged:
+        raise RuntimeError(
+            "Two-way demeaning did not converge in 1000 passes. "
+            "Rescale the data or check for units and periods that barely overlap."
+        )
+    return fit
 
 
 @dataclass
@@ -633,7 +664,7 @@ def _fit_completed(
 
 
 def _additive_effects(
-    panel: PanelData,
+    sample: Sample,
     beta: np.ndarray,
     *,
     unit: bool,
@@ -647,24 +678,16 @@ def _additive_effects(
     """
     if not intercept:
         return None, None, None
-    mask = panel.observation_mask()
-    fit = project_out(
-        panel.to_dense(panel.y - panel.X @ beta, fill=0.0)[:, :, None],
-        mask.astype(float),
-        np.ones((panel.n_times, int(unit))),
-        np.ones((panel.n_units, int(time))),
-        constant=not (unit or time),
-        tol=1e-12,
-        max_sweeps=1000,
-    )
+    fit = _additive_fit(sample, (sample.y - sample.X @ beta)[:, None], unit=unit, time=time)
+    n_units, n_times = sample.shape
     level = float(fit.constant[0])
     unit_fe = time_fe = None
     if unit:
         alpha = fit.unit_coef[:, 0, 0]
-        shift = alpha @ mask.sum(axis=1) / panel.n_obs
+        shift = alpha @ np.bincount(sample.cells // n_times, minlength=n_units) / sample.cells.size
         level, unit_fe = level + shift, alpha - shift
     if time:
         gamma = fit.time_coef[:, 0, 0]
-        shift = gamma @ mask.sum(axis=0) / panel.n_obs
+        shift = gamma @ np.bincount(sample.cells % n_times, minlength=n_times) / sample.cells.size
         level, time_fe = level + shift, gamma - shift
     return level, unit_fe, time_fe
