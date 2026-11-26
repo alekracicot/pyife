@@ -207,6 +207,13 @@ class LinearIFE:
             "intercept": self.intercept,
         }
 
+    def _within(self, panel: PanelData, values: np.ndarray) -> np.ndarray:
+        """``values`` with the model's additive effects swept out (Bai 2009, §8)."""
+        if not (self.intercept or self.additive_unit_fe or self.additive_time_fe):
+            return values
+        unit, time = self.additive_unit_fe, self.additive_time_fe
+        return panel.demean(values, unit=unit, time=time, intercept=True)
+
     def _check_identified(self, panel: PanelData) -> None:
         """Raise when ``X``, after the within transform, has deficient column rank.
 
@@ -217,15 +224,8 @@ class LinearIFE:
         """
         if panel.n_covariates == 0:
             return
-        raw = np.asarray(panel.X, dtype=float)
-        unit, time = self.additive_unit_fe, self.additive_time_fe
-        within = raw
-        if self.intercept or unit or time:
-            within = np.asarray(
-                panel.demean(raw, unit=unit, time=time, intercept=True), dtype=float
-            )
-        norms = np.linalg.norm(raw, axis=0)
-        scaled = within / np.where(norms > 0, norms, 1.0)
+        norms = np.linalg.norm(panel.X, axis=0)
+        scaled = self._within(panel, panel.X) / np.where(norms > 0, norms, 1.0)
         names = list(panel.spec.covariates)
         gone = np.linalg.norm(scaled, axis=0) < 1e-10
         absorbed = [name for name, out in zip(names, gone, strict=True) if out]
@@ -279,13 +279,8 @@ class LinearIFE:
                     "Use bias_correction='jackknife'."
                 )
             panel = results.panel
-            x = panel.X
-            if self.intercept or self.additive_unit_fe or self.additive_time_fe:
-                x = panel.demean(
-                    x, unit=self.additive_unit_fe, time=self.additive_time_fe, intercept=True
-                )
             beta = analytic_bias_correction(
-                panel.to_dense(x, fill=0.0),
+                panel.to_dense(self._within(panel, panel.X), fill=0.0),
                 panel.to_dense(results.resid, fill=0.0),
                 panel.observation_mask(),
                 results.params.to_numpy(),
