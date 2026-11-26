@@ -23,9 +23,7 @@ def panel_from_grid(
         for k in range(covariates.shape[-1]):
             names.append(f"x{k + 1}")
             frame[names[-1]] = covariates[units, times, k]
-    return PanelData.from_long(
-        pd.DataFrame(frame), unit="i", time="t", outcome="y", covariates=names
-    )
+    return PanelData(pd.DataFrame(frame), unit="i", time="t", outcome="y", covariates=names)
 
 
 def random_mask(rng: np.random.Generator, n: int, t: int, missing: float) -> np.ndarray:
@@ -64,6 +62,6 @@ def ife_panel(
 def with_weights(panel: PanelData, weights: np.ndarray) -> PanelData:
     """The same panel with a weight column ``w``."""
     frame = panel.frame.assign(w=weights)
-    return PanelData.from_long(
+    return PanelData(
         frame, unit="i", time="t", outcome="y", covariates=list(panel.spec.covariates), weights="w"
     )

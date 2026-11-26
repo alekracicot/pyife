@@ -52,7 +52,7 @@ def simulate(n: int, t: int, seed: int) -> pd.DataFrame:
 
 def fit_pyife(frame: pd.DataFrame) -> dict:
     """Fit with the defaults (two starts, nonrobust SE); time it and track peak memory."""
-    panel = PanelData.from_long(frame, unit="i", time="t", outcome="y", covariates=["x"])
+    panel = PanelData(frame, unit="i", time="t", outcome="y", covariates=["x"])
     model = LinearIFE(N_FACTORS, additive_unit_fe=True, additive_time_fe=True)
     tracemalloc.start()
     started = time.perf_counter()

@@ -12,7 +12,7 @@ from simulate import ife_panel, panel_from_grid, random_mask
 
 from pyife import LinearIFE, PanelData
 from pyife.linear.bias import analytic_bias_correction, bias_numerators
-from pyife.linear.projection import project_out_factors
+from pyife.linear.estimator import bai_z
 
 EFFECTS = [
     {"unit": False, "time": False, "intercept": False},
@@ -55,9 +55,20 @@ def _fit(panel: PanelData, effects: dict[str, bool]):
 
 def _corrected(panel: PanelData, effects: dict[str, bool], **kwargs) -> tuple[np.ndarray, object]:
     fit = _fit(panel, effects)
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
+    x = panel.X
+    if effects["intercept"]:
+        x = panel.demean(x, unit=effects["unit"], time=effects["time"], intercept=True)
     beta = analytic_bias_correction(
-        panel, fit.params.to_numpy(), fit.loadings, fit.factors, fit.resid, z, **effects, **kwargs
+        panel.to_dense(x, fill=0.0),
+        panel.to_dense(fit.resid, fill=0.0),
+        panel.observation_mask(),
+        fit.params.to_numpy(),
+        fit.loadings,
+        fit.factors,
+        z,
+        **effects,
+        **kwargs,
     )
     return beta, fit
 
@@ -125,7 +136,7 @@ def test_balanced_equals_bai(effects: dict[str, bool], lags: int) -> None:
     x = panel.to_dense(np.asarray(x))
     e = panel.to_dense(fit.resid)
     b, c = _bai_reference(x, e, fit.loadings, fit.factors, _bartlett_omega(e, lags))
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     expected = fit.params + np.linalg.solve(
         z.T @ z / panel.n_obs, b / panel.n_units + c / panel.n_times
     )
@@ -138,13 +149,13 @@ def test_lone_intercept_is_partialled_out_with_the_factors() -> None:
     effects = {"unit": False, "time": False, "intercept": True}
     corrected, fit = _corrected(panel, effects)
     none = {"unit": False, "time": False, "intercept": False}
-    z_x = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **none)
-    z_1 = project_out_factors(np.ones(panel.n_obs), panel, fit.loadings, fit.factors, **none)
+    z_x = bai_z(panel.X, panel, fit.loadings, fit.factors, **none)
+    z_1 = bai_z(np.ones(panel.n_obs), panel, fit.loadings, fit.factors, **none)
     gamma = z_1 @ z_x / (z_1 @ z_1)
     x = panel.to_dense(panel.X - gamma)
     e = panel.to_dense(fit.resid)
     b, c = _bai_reference(x, e, fit.loadings, fit.factors, np.diag((e**2).mean(axis=0)))
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     expected = fit.params + np.linalg.solve(
         z.T @ z / panel.n_obs, b / panel.n_units + c / panel.n_times
     )
@@ -192,7 +203,7 @@ def test_bias_correction_is_exact_without_noise(method: str, missing: float) -> 
     model = LinearIFE(1, intercept=False, bias_correction=method, tol=1e-12, max_iter=5000)
     fit = model.fit(panel)
     np.testing.assert_allclose(fit.params, beta, atol=1e-6)
-    np.testing.assert_allclose(fit.fit_meta["params_uncorrected"], beta, atol=1e-6)
+    np.testing.assert_allclose(fit.params_uncorrected, beta, atol=1e-6)
     assert fit.bias_correction == method
 
 
@@ -266,9 +277,14 @@ def test_bias_numerators_match_xtife(tmp_path: Path) -> None:
     """
     panel = _hetero_panel(9)
     r = _run_r(tmp_path, panel, R_BIAS)
-    fit = _fit(panel, {"unit": False, "time": False, "intercept": True})
+    # xtife removes the grand mean once, then fits the factors; pyife fits the
+    # level beside the factors. Compare the bias terms on xtife's estimator.
+    centered = panel.frame.assign(y=panel.frame["y"] - panel.y.mean())
+    centered["x1"] = centered["x1"] - centered["x1"].mean()
+    demeaned = panel.with_frame(centered)
+    fit = _fit(demeaned, {"unit": False, "time": False, "intercept": False})
     np.testing.assert_allclose(fit.params, r["raw"], atol=1e-8)
-    x = panel.to_dense(np.asarray(panel.demean(panel.X, intercept=True)))
+    x = demeaned.to_dense(demeaned.X)
     e = panel.to_dense(fit.resid)
     b, c, _ = bias_numerators(x, e, panel.observation_mask(), fit.loadings, fit.factors)
     m_f = np.eye(panel.n_times) - _hat(fit.factors)

@@ -36,7 +36,7 @@ solver's residual grid, whose missing cells hold the fitted ``λ'f``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -142,7 +142,7 @@ def select_n_factors(
         max_iter=max_iter,
     )
     ranks = np.arange(r_max + 1)
-    fits = [model.clone(n_factors=r).fit(panel) for r in ranks]
+    fits = [replace(model, n_factors=r).fit(panel) for r in ranks]
     ssr = np.array([fit.ssr for fit in fits])
     V = ssr / panel.n_obs
     # ER and GR use the eigenvalues of the r_max fit's residual grid.
@@ -155,11 +155,11 @@ def select_n_factors(
         },
         index=pd.Index(ranks, name="r"),
     )
-    table["converged"] = [fit.fit_meta["converged"] for fit in fits]
+    table["converged"] = [fit.converged for fit in fits]
     minimize = list(_MINIMIZE)
     if cv_folds:
         table["CV"] = [
-            _cv_error(panel, model.clone(n_factors=r), cv_folds, random_state) for r in ranks
+            _cv_error(panel, replace(model, n_factors=r), cv_folds, random_state) for r in ranks
         ]
         minimize.append("CV")
     selected = {name: int(table[name].idxmin()) for name in minimize}

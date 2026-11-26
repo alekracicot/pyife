@@ -73,27 +73,11 @@ noted) and are reproducible from it.
 
 ### Estimator and solver
 
-9. **Decide the intercept-only convention.**
-   - Evidence: with `intercept=True` and no additive effects, the unweighted
-     paths demean first and then fit the factors, as Bai, `xtife`, and `fect`
-     do. The weighted path fits `μ` and `λ'f` jointly, which is exact least
-     squares. The two differ by about 1e-3 in β̂.
-     The same split shows up in Bai's `Z`: `project_out_factors` takes the
-     constant out of the tangent directions (the `Z` of the joint fit), so
-     with an intercept alone it differs from `M_Λ (X - x̄) M_F` (the `Z` of
-     demean-first).
-   - Done when: one convention is used for the fit and for `Z`, documented in
-     `docs/linear_ife.md` §2, with a test of `Z` for the intercept-only model.
-10. **Use one path for every incomplete panel.**
-    - Evidence: the weighted alternating regressions converge in 22–78 sweeps
-      on over-specified fits, where EM can hit `max_iter=1000` (the CV test
-      warns). They need item 9 first.
-    - Evidence: in the divorce example, R = 2 on the untreated cells (46 × 33,
-      71% observed) needs 11,866 sweeps; at 1,000 its predicted effects are
-      off by up to 0.76 log points. R = 4 and R = 10 on the 99% complete
-      panel do not converge in 20,000.
-    - Done when: unweighted missing-cell fits use the same path as weighted
-      fits, and the benchmark shows no loss.
+9. **Done (2026-11-26): the intercept-only convention.** A lone `μ` is now
+   fitted beside the factors as a column of ones, on every path. See the
+   log entry of that date.
+10. **Done (2026-11-26): one path for every incomplete panel.** Missing
+    cells use the alternating regressions with weight 1. See the log.
 11. **Store only the observed cells.**
     - Evidence: the solvers hold dense `N × T` grids. At 2,500 × 300 with 42%
       missing the peak is 91 MB, but a network panel with 50,000 routes and
@@ -102,7 +86,10 @@ noted) and are reproducible from it.
       benchmark at 50,000 units.
 12. **Make the default start cheaper.**
     - Evidence: `start="best"` runs two full fits. On complete panels the
-      second rarely changes the answer, but it doubles the time.
+      second rarely changes the answer, but it doubles the time. It is why
+      xtife is 2–4× faster on small balanced designs (`k2_r2` 17 vs 7 ms,
+      `wide` 11 vs 4 ms; 2026-11-26 benchmark), while pyife is 3–10× faster
+      wherever cells are missing.
     - Done when: the second start runs only when it can matter (for example
       when the two starts disagree after a few sweeps), with `strong_x`
       still fixed.
@@ -128,14 +115,82 @@ noted) and are reproducible from it.
 
 ### Methods
 
-16. **Nuclear-norm and two-step estimators** (Moon & Weidner 2018), now
-    reserved as `method="nuclear"` and `method="two_step"`.
+16. **Nuclear-norm and two-step estimators** (Moon & Weidner 2018).
 17. **Instrumental variables** for endogenous regressors.
 18. **More than two sets of additive effects**, such as route × season.
-19. **Poisson IFE** (`PoissonIFE` is a stub). It can reuse the weighted
-    solver, since each IRLS step is a weighted linear fit.
+19. **Poisson IFE.** It can reuse the weighted solver, since each IRLS step
+    is a weighted linear fit.
 
 ## Log
+
+### 2026-11-26 · Bootstrap refits start from the full-sample β̂
+
+From fresh starts (two per refit) some bootstrap refits landed in another
+local minimum, which inflated the spread. Starting each refit from the
+full-sample least-squares β̂ (50 draws, 99 refits each):
+
+| design | coverage before → after | SE/SD before → after |
+|---|---|---|
+| `strong_x` | 0.98 → 0.96 | 2.41 → 0.83 |
+| `hetero_miss20` | 0.92 → 0.90 | 1.34 → 1.28 (still too large) |
+| baseline, `miss40`, `ar1`, `level_miss20` | unchanged | unchanged (±0.01) |
+
+Bootstrap fits take half the time (one start per refit). Writing the test
+found that at R = 0 a start array was returned as the estimate; fixed.
+
+### 2026-11-26 · Missing cells use alternating regressions
+
+Unweighted panels with missing cells and factors now go to the weighted
+solver with weight 1 per observed cell, instead of EM. Same SSR, same
+estimate (a test checks both against each other at tol 1e-12 for every kind
+of additive effect, to 1e-7 in β). On `weighted_miss20` without weights,
+EM needed over 100,000 sweeps on 10 of 50 draws (669 s); the regressions
+converged on all 50 (28 s). Monte Carlo: no pyife mean β̂, RMSE, or coverage
+changed in the report; missing-cell designs fit faster (`miss40` 13 → 8 ms,
+`miss20_twoway` 13 → 11 ms); `linear_ife_unweighted` on `weighted_miss20`
+stops at 200 sweeps on 20% of draws (was 30%). Large panels: 2,500 × 300 in
+2.0 s (was 3.4 s), peak 56 MB (was 91 MB); 2,500 × 52 in 0.42 s (was 0.35 s);
+β̂ matches fect to 2e-8. Open: the stopping rule measures the last move, not
+the distance to the optimum.
+
+### 2026-11-26 · Lone intercept fitted beside the factors
+
+With an intercept and no unit or time effects, μ now enters the β step as a
+column of ones; before, the grand mean was removed first (balanced) or
+re-removed from the completed grid each sweep (EM). Removing the mean of
+λ'f raises its rank, so the old fit was not least squares when λ'f has a
+nonzero mean, and the EM step was not a descent step (its SSR rose with
+more sweeps on 8 of 50 `weighted_miss20` draws). The benchmark now scores
+pyife and R against the true β, and two designs give λ'f a mean of 1:
+
+| design | true β | pyife | xtife | fect |
+|---|---|---|---|---|
+| `level` (balanced) | 1 | 1.007, RMSE 0.030, coverage 0.96 | 1.270, RMSE 0.276, coverage 0.00 | 1.270, RMSE 0.276 |
+| `level_miss20` | 1 | 1.007, RMSE 0.032, coverage 0.94 | 1.007 (fits no level; right here, μ = 0) | 0.912, RMSE 0.119 |
+
+Elsewhere the change is small and mixed (same draws): `strong_x` bias
++0.0145 → +0.0133; `hetero_both` uncorrected bias −0.0296 → −0.0328 (RMSE
+0.0432 → 0.0466, now behind xtife), but its analytic correction still
+covers 0.92 against xtife_bc's 0.84; `k2_r2 · x2` bias −0.0052 → −0.0065,
+now just flagged. `linear_ife_unweighted` on `weighted_miss20` still stops
+at 200 sweeps on 30% of draws: that part is EM's slowness (item 10).
+
+### 2026-11-26 · Simplify the package
+
+Done on `refactor/simplify`, one commit per step (the plan is deleted). Removed the nonlinear stubs, exposure columns, and the
+`method` switch; `LinearIFE` is a frozen dataclass of settings (no
+`results_`, `clone`, `get_params`; `fit_meta` became fields); one projection
+kernel (`projection.py`) serves the within transform, Bai's `Z`, and the
+bias tangent fit; `PanelData` is a table, codes, and dense views; solver and
+bias take arrays only; covariances are numpy, so statsmodels and patsy left
+the runtime (statsmodels stays for tests); the benchmark report leads with
+pyife against R. Estimates match the old code to 6e-9 (solver tolerance),
+standard errors to 1e-11. Monte Carlo flags are unchanged; the analytic bias
+correction got about 2× faster; large panels time the same (3.4 s at
+2,500 × 300, fect 9–19× slower). The example notebook failed on main: its
+state-trend design was exactly collinear, which the collinearity check
+rejects. It now drops one state's trend and runs end to end.
+
 
 ### 2026-11-25 · Summary table without a covariance
 

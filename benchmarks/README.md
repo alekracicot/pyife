@@ -14,9 +14,16 @@ uv run python benchmarks/benchmark.py --list          # designs and suites
 ```
 
 Every run writes one file, `benchmarks/output/report.md` (`--out` to move
-it), and opens with a list of flags: every place where a pyife estimator
-is biased, covers badly, has SEs off scale, fails, stops at `--max-iter`
-without converging, or is slower or less accurate than its R reference.
+it), and prints its first three sections:
+
+1. **pyife against R**: each pyife estimator next to its R reference on the
+   same draws, each scored against the true β (mean estimate, RMSE, coverage
+   of its own 95% interval), with median time, non-convergence, and a plain
+   verdict (pyife, tie, or R) for accuracy and speed.
+2. **Failures and non-convergence**: every estimator, pyife or R, that
+   failed on a draw or stopped at `--max-iter`.
+3. **Statistical flags**: where a pyife estimator is biased, covers badly,
+   or has SEs off scale, beyond Monte Carlo error.
 
 Designs run in parallel (`--jobs`, default all cores). Fits stop after
 `--max-iter 200` iterations; fits that stop early still count, and the
@@ -25,7 +32,7 @@ in `extras.py`; 0 skips them.
 
 | Suite | Designs |
 |-------|---------|
-| `standard` | Default. One design per thing that can go wrong: 12 designs |
+| `standard` | Default. One design per thing that can go wrong: 14 designs |
 | `smoke` | `baseline`, `twoway_fe`, `miss20_twoway` |
 | `core` | The 16 point-estimate designs, `baseline` to `miss20_twoway` |
 | `inference` | `baseline` and the six designs for bias corrections and standard errors |
@@ -49,12 +56,13 @@ numpy 2.4, R 4.6, fect 2.4.5, xtife 0.1.4):
 
 | N × T | missing | pyife | fect | xtife |
 |-------|--------:|------:|-----:|------:|
-| 2,500 × 52 | 42% | 0.36 s | 3.2 s | 76 s |
+| 2,500 × 52 | 42% | 0.42 s | 3.2 s | 76 s |
 | 2,500 × 150 | 42% | 1.2 s | 26 s | 606 s (1 draw) |
-| 2,500 × 300 | 42% | 3.2 s | 55 s | not run |
+| 2,500 × 300 | 42% | 2.0 s | 55 s | not run |
 
 All three agree on β̂ to 1e-6. pyife's time includes its two starts and the
-standard errors, and it peaks at 91 MB at 2,500 × 300. fect stops at its
+standard errors, and it peaks at 56 MB at 2,500 × 300 (pyife times re-run
+on 2026-11-26 after missing cells moved to alternating regressions). fect stops at its
 1,000-iteration cap at T = 150 and 300. xtife at T = 300 would take about 40
 minutes per fit.
 

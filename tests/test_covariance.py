@@ -19,7 +19,7 @@ def _ols_panel() -> PanelData:
     noise = (rng.normal(size=(n, 1)) + rng.normal(size=(n, t))) * np.linspace(0.5, 2, n)[:, None]
     panel = panel_from_grid(covariates @ np.array([1.0, -0.5]) + noise, covariates)
     frame = panel.frame.assign(market=panel.frame["i"] % 4)
-    return PanelData(frame, panel.spec)
+    return panel.with_frame(frame)
 
 
 def _statsmodels(panel: PanelData, cov_type: str, **kwds: object) -> np.ndarray:
@@ -119,7 +119,7 @@ def test_bootstrap_runs_on_an_unbalanced_panel() -> None:
 def test_row_order_does_not_change_the_covariance(cov_type: str) -> None:
     panel, _ = ife_panel(12, n=15, t=10, missing=0.2)
     shuffled = panel.frame.sample(frac=1.0, random_state=0)
-    other = PanelData(shuffled.reset_index(drop=True), panel.spec)
+    other = panel.with_frame(shuffled.reset_index(drop=True))
     model = LinearIFE(1, cov_type=cov_type)
     np.testing.assert_allclose(model.fit(other).cov, model.fit(panel).cov, rtol=1e-6)
 
@@ -129,14 +129,57 @@ def test_row_order_does_not_change_the_covariance(cov_type: str) -> None:
 )
 def test_df_resid_counts_the_space_z_is_projected_off(unit: bool, time: bool) -> None:
     """``n_obs - K - df`` is the rank of the projection that makes Bai's ``Z``."""
-    from pyife.linear.projection import project_out_factors
+    from pyife.linear.estimator import bai_z
 
     panel, _ = ife_panel(0, n=7, t=6, r=2)
     rng = np.random.default_rng(1)
     loadings, factors = rng.normal(size=(7, 2)), rng.normal(size=(6, 2))
     effects = {"unit": unit, "time": time, "intercept": True}
-    kept = project_out_factors(np.eye(panel.n_obs), panel, loadings, factors, **effects)
+    kept = bai_z(np.eye(panel.n_obs), panel, loadings, factors, **effects)
     model = LinearIFE(2, additive_unit_fe=unit, additive_time_fe=time)
     assert model.df_resid(panel) == np.linalg.matrix_rank(kept, tol=1e-6) - panel.n_covariates
     if unit and time:
         assert model.df_resid(panel) == (7 - 1 - 2) * (6 - 1 - 2) - 1
+
+
+def test_meats_match_statsmodels() -> None:
+    from statsmodels.stats import sandwich_covariance as sw
+
+    from pyife.covariance import cluster_meat, newey_west_meat
+
+    rng = np.random.default_rng(4)
+    scores = rng.normal(size=(30, 3))
+    codes = np.repeat(np.arange(6), 5)
+    np.testing.assert_allclose(cluster_meat(scores, codes), sw.S_crosssection(scores, codes))
+    np.testing.assert_allclose(newey_west_meat(scores, 3), sw.S_hac_simple(scores, 3))
+    spans = [(5 * g, 5 * g + 5) for g in range(6)]
+    np.testing.assert_allclose(
+        newey_west_meat(scores, 2, groups=codes),
+        sw.S_nw_panel(scores, sw.weights_bartlett(2), spans),
+    )
+
+
+def test_bootstrap_refits_start_from_the_full_sample_estimate() -> None:
+    """With a bias correction the start is the uncorrected β̂ the factors were fitted with."""
+    from dataclasses import dataclass, replace
+
+    from pyife.resampling import unit_bootstrap
+
+    starts = []
+
+    @dataclass(frozen=True)
+    class Recorder:
+        start: object = "best"
+        cov_type: object = None
+        random_state: object = None
+
+        def fit(self, panel: PanelData):
+            starts.append(self.start)
+            return fit
+
+    panel, _ = ife_panel(13)
+    fit = LinearIFE(1, cov_type=None, bias_correction="analytic").fit(panel)
+    unit_bootstrap(replace(fit, model=Recorder()), reps=3, seed=0)
+    assert len(starts) == 3
+    for start in starts:
+        np.testing.assert_array_equal(start, fit.params_uncorrected.to_numpy())

@@ -13,12 +13,11 @@ Both work for any estimator, because they only refit a copy of
 
 from __future__ import annotations
 
+import dataclasses
 import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-from pyife.panel import PanelData
 
 if TYPE_CHECKING:
     from pyife.results import IFEResults
@@ -27,14 +26,24 @@ if TYPE_CHECKING:
 def unit_bootstrap(results: IFEResults, *, reps: int, seed: int | None) -> np.ndarray | None:
     """Covariance of ``β̂`` over ``reps`` unit-resampled refits.
 
-    Duplicated units get new labels. Warnings inside draws are silenced.
-    Draws that fail are skipped, with one warning that counts them. Returns
-    None when fewer than two draws succeed.
+    Each refit starts from the full-sample least-squares ``β̂``, when the
+    estimator takes a ``start``. The objective has local minima, and from
+    fresh starts some refits land in another one, which inflates the spread
+    (SE/SD 2.4 on the benchmark's ``strong_x`` design). Duplicated units get
+    new labels. Warnings inside draws are silenced. Draws that fail are
+    skipped, with one warning that counts them. Returns None when fewer than
+    two draws succeed.
     """
     if reps < 2:
         raise ValueError("reps must be >= 2")
     panel = results.panel
-    model = results.model.clone(cov_type=None)
+    changes: dict = {"cov_type": None}
+    if "start" in {field.name for field in dataclasses.fields(results.model)}:
+        fitted = (
+            results.params if results.params_uncorrected is None else results.params_uncorrected
+        )
+        changes["start"] = fitted.to_numpy()
+    model = dataclasses.replace(results.model, **changes)
     rng = np.random.default_rng(seed)
     counts = np.bincount(panel.unit_codes, minlength=panel.n_units)
     rows_of = np.split(np.argsort(panel.unit_codes, kind="stable"), np.cumsum(counts)[:-1])
@@ -48,7 +57,7 @@ def unit_bootstrap(results: IFEResults, *, reps: int, seed: int | None) -> np.nd
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             try:
-                draws.append(model.fit(PanelData(frame, panel.spec)).params.to_numpy())
+                draws.append(model.fit(panel.with_frame(frame)).params.to_numpy())
             except (ValueError, np.linalg.LinAlgError):
                 continue
     if len(draws) < reps:
@@ -71,7 +80,7 @@ def split_panel_jackknife(results: IFEResults) -> np.ndarray:
     halves keep serial dependence intact.
     """
     panel = results.panel
-    model = results.model.clone(cov_type=None, bias_correction=None)
+    model = dataclasses.replace(results.model, cov_type=None, bias_correction=None)
 
     def mean_of_halves(first: np.ndarray) -> np.ndarray:
         fits = [model.fit(panel.subset(rows)).params.to_numpy() for rows in (first, ~first)]

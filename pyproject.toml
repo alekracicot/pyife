@@ -35,9 +35,7 @@ classifiers = [
 dependencies = [
     "numpy>=1.24",
     "pandas>=2.0",
-    "patsy>=0.5",
     "scipy>=1.10",
-    "statsmodels>=0.14",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +48,7 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "ruff>=0.4",
+    "statsmodels>=0.14",
 ]
 
 [project.urls]

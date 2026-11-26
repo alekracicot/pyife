@@ -31,9 +31,7 @@ def test_frames_carry_panel_labels() -> None:
         for i, route in enumerate(["LGW-AMS", "LTN-BCN", "BRS-GVA", "MAN-PMI"])
         for j, week in enumerate(pd.date_range("2026-01-05", periods=6, freq="W-MON"))
     ]
-    panel = PanelData.from_long(
-        pd.DataFrame(rows), unit="route", time="week", outcome="y", covariates=["x"]
-    )
+    panel = PanelData(pd.DataFrame(rows), unit="route", time="week", outcome="y", covariates=["x"])
     fit = LinearIFE(n_factors=2).fit(panel)
     factors, loadings = fit.factors_frame(), fit.loadings_frame()
     assert list(factors.columns) == ["f1", "f2"] and list(loadings.columns) == ["f1", "f2"]
@@ -73,18 +71,12 @@ def test_non_convergence_warns() -> None:
     panel, _ = ife_panel(3, r=2)
     with pytest.warns(ConvergenceWarning, match="max_iter"):
         fit = LinearIFE(n_factors=2, max_iter=1).fit(panel)
-    assert not fit.fit_meta["converged"]
+    assert not fit.converged
 
 
 def test_unknown_bias_correction_is_rejected() -> None:
     with pytest.raises(ValueError, match="bias_correction"):
         LinearIFE(bias_correction="spj")  # type: ignore[arg-type]
-
-
-def test_get_params_round_trips_new_settings() -> None:
-    model = LinearIFE(2, cov_type="bootstrap", cov_kwds={"reps": 50}, bias_correction="jackknife")
-    clone = LinearIFE(**model.get_params())
-    assert clone.get_params() == model.get_params()
 
 
 def test_predict_matches_fitted_values_and_fills_missing_cells() -> None:
@@ -104,19 +96,40 @@ def test_predict_matches_fitted_values_and_fills_missing_cells() -> None:
         fit.predict(pd.DataFrame({"i": [99], "t": [0], "x1": [0.0]}))
 
 
-def test_hypothesis_tests() -> None:
+def test_hypothesis_tests_match_statsmodels_contrasts() -> None:
+    from statsmodels.stats.contrast import ContrastResults
+
     panel, _ = ife_panel(6, beta=(1.0, -2.0))
     fit = LinearIFE(1).fit(panel)
-    t = fit.t_test("x1 = 1")
-    expected = (fit.params["x1"] - 1) / fit.bse["x1"]
-    np.testing.assert_allclose(t.statistic, [expected])
-    np.testing.assert_allclose(t.pvalue, 2 * stats.norm.sf(abs(expected)))
-    wald = fit.wald_test("x1 = 1, x2 = -2")
-    gap = fit.params.to_numpy() - [1.0, -2.0]
-    np.testing.assert_allclose(wald.statistic, gap @ np.linalg.solve(fit.cov, gap))
-    assert fit.f_test((np.eye(2), [1.0, -2.0])).fvalue == pytest.approx(wald.statistic / 2)
+    r, q = np.array([[1.0, -1.0], [0.0, 1.0]]), np.array([3.0, -2.0])
+    gap = r @ fit.params.to_numpy() - q
+    cov = r @ fit.cov @ r.T
+
+    t = fit.t_test((pd.DataFrame([{"x1": 1, "x2": -1}, {"x2": 1}]), q))
+    theirs = ContrastResults(
+        effect=gap + q,
+        sd=np.sqrt(np.diag(cov)),
+        statistic=gap / np.sqrt(np.diag(cov)),
+        distribution="norm",
+    )
+    np.testing.assert_allclose(t["z"], theirs.statistic)
+    np.testing.assert_allclose(t["p_value"], theirs.pvalue)
+
+    wald = fit.wald_test((r, q))
+    chi2 = float(gap @ np.linalg.solve(cov, gap))
+    theirs = ContrastResults(statistic=chi2, df_denom=2, distribution="chi2")
+    assert (wald.statistic, wald.df_num) == pytest.approx((chi2, 2))
+    assert wald.pvalue == pytest.approx(float(theirs.pvalue))
+
+    f = fit.f_test((r, q))
+    theirs = ContrastResults(F=chi2 / 2, df_num=2, df_denom=fit.df_resid)
+    assert f.statistic == pytest.approx(float(theirs.fvalue))
+    assert f.pvalue == pytest.approx(float(theirs.pvalue))
+
+    with pytest.raises(KeyError, match="x3"):
+        fit.t_test(pd.DataFrame([{"x3": 1}]))
     with pytest.raises(ValueError, match="covariance"):
-        LinearIFE(1, cov_type=None).fit(panel).t_test("x1 = 0")
+        LinearIFE(1, cov_type=None).fit(panel).t_test(np.eye(2))
 
 
 @pytest.mark.parametrize("missing", [0.0, 0.2])

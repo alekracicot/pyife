@@ -2,9 +2,9 @@
 
 An estimator supplies per-observation scores ``s_it`` and a bread ``B``
 (for least squares, ``s_it = z_it ε̂_it`` and ``B = (Z'Z)⁻¹`` with Bai's
-``Z``). Every type below is ``B Ω B``. The middle ``Ω`` comes from
-statsmodels' ``sandwich_covariance``; the small-sample scale uses the IFE
-degrees of freedom ``df``, which count the factor and effect parameters.
+``Z``). Every type below is ``scale · B Ω B``. The small-sample scale uses
+the IFE degrees of freedom ``df``, which count the factor and effect
+parameters.
 
 ================  ==============================  ===========================  ====================
 ``cov_type``      ``cov_kwds``                    ``Ω``                        scale
@@ -21,9 +21,14 @@ degrees of freedom ``df``, which count the factor and effect parameters.
 ``groups`` names one or two columns of the panel's table (default: the unit
 column). Two columns give Cameron, Gelbach & Miller (2011) two-way
 clustering: ``V_a + V_b - V_ab``. ``maxlags`` defaults to
-``floor(4 (T/100)^(2/9))`` (Newey & West 1994). ``hac-panel`` orders each
-unit's rows by period and ignores gaps; ``hac-groupsum`` sums scores by
-period first, so it is robust to correlation across units.
+``floor(4 (T/100)^(2/9))`` (Newey & West 1994), with Bartlett weights
+``1 - ℓ/(maxlags + 1)``. ``hac-panel`` orders each unit's rows by period and
+ignores gaps; ``hac-groupsum`` sums scores by period first (Driscoll & Kraay
+1998), so it is robust to correlation across units.
+
+The middles are pure functions of arrays (:func:`cluster_meat`,
+:func:`newey_west_meat`); :func:`cov_params` picks one for a fitted model.
+They match ``statsmodels.stats.sandwich_covariance`` (checked in the tests).
 """
 
 from __future__ import annotations
@@ -91,27 +96,58 @@ def cov_params(
     scores, bread = parts
     if cov_type == "nonrobust":
         return results.scale * bread
-
-    from statsmodels.stats import sandwich_covariance as sw
-
-    pair = (scores, bread)
-    if cov_type == "HC0":
-        return sw.cov_white_simple(pair, use_correction=False)
-    if cov_type == "HC1":
-        return n / df * sw.cov_white_simple(pair, use_correction=False)
-    if cov_type == "cluster":
-        return _clustered(pair, _group_codes(results.panel, options.get("groups")), n, df)
-
+    if cov_type in ("HC0", "HC1"):
+        scale = 1.0 if cov_type == "HC0" else n / df
+        return scale * bread @ (scores.T @ scores) @ bread
     panel = results.panel
+    if cov_type == "cluster":
+        codes = _group_codes(panel, options.get("groups"))
+        return _clustered(scores, bread, codes, n, df)
+
     maxlags = options.get("maxlags", int(4 * (panel.n_times / 100) ** (2 / 9)))
     if cov_type == "hac-panel":
         order = np.lexsort((panel.time_codes, panel.unit_codes))
-        ends = np.cumsum(np.bincount(panel.unit_codes, minlength=panel.n_units))
-        spans = list(zip(np.r_[0, ends[:-1]], ends, strict=True))
-        omega = sw.cov_nw_panel((scores[order], bread), maxlags, spans, use_correction=False)
+        meat = newey_west_meat(scores[order], maxlags, groups=panel.unit_codes[order])
     else:
-        omega = sw.cov_nw_groupsum(pair, maxlags, panel.time_codes, use_correction=False)
-    return n / df * omega
+        sums = np.zeros((panel.n_times, scores.shape[1]))
+        np.add.at(sums, panel.time_codes, scores)
+        meat = newey_west_meat(sums, maxlags)
+    return n / df * bread @ meat @ bread
+
+
+def cluster_meat(scores: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """``Σ_g S_g S_g'`` with ``S_g`` the sum of the scores in cluster ``g``.
+
+    Parameters
+    ----------
+    scores
+        ``(n, K)``.
+    codes
+        Cluster code ``0..G-1`` of each row.
+    """
+    sums = np.zeros((int(codes.max()) + 1, scores.shape[1]))
+    np.add.at(sums, codes, scores)
+    return sums.T @ sums
+
+
+def newey_west_meat(
+    scores: np.ndarray, maxlags: int, groups: np.ndarray | None = None
+) -> np.ndarray:
+    """Newey & West (1987) ``Σ_t s_t s_t' + Σ_ℓ k_ℓ Σ_t (s_t s_{t-ℓ}' + s_{t-ℓ} s_t')``.
+
+    ``k_ℓ = 1 - ℓ/(maxlags + 1)`` (Bartlett). Rows are in time order. With
+    ``groups``, rows of one group are contiguous and only pairs inside a
+    group count, as in a panel Newey–West.
+    """
+    meat = scores.T @ scores
+    for lag in range(1, maxlags + 1):
+        later, earlier = scores[lag:], scores[:-lag]
+        if groups is not None:
+            same = groups[lag:] == groups[:-lag]
+            later, earlier = later[same], earlier[same]
+        cross = later.T @ earlier
+        meat += (1 - lag / (maxlags + 1)) * (cross + cross.T)
+    return meat
 
 
 def check_cov_type(cov_type: str, options: Mapping[str, Any]) -> None:
@@ -132,17 +168,16 @@ def _group_codes(panel: PanelData, groups: str | list[str] | None) -> list[np.nd
 
 
 def _clustered(
-    pair: tuple[np.ndarray, np.ndarray], groups: list[np.ndarray], n: int, df: int
+    scores: np.ndarray, bread: np.ndarray, groups: list[np.ndarray], n: int, df: int
 ) -> np.ndarray:
     """One-way, or two-way as ``V_a + V_b - V_ab``, each with its own ``G``."""
-    from statsmodels.stats import sandwich_covariance as sw
 
     def one_way(codes: np.ndarray) -> np.ndarray:
         n_groups = int(codes.max()) + 1
         if n_groups < 2:
             raise ValueError("Clustered standard errors need at least two clusters")
         scale = n_groups / (n_groups - 1) * (n - 1) / df
-        return scale * sw.cov_cluster(pair, codes, use_correction=False)
+        return scale * bread @ cluster_meat(scores, codes) @ bread
 
     if len(groups) == 1:
         return one_way(groups[0])

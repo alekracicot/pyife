@@ -1,7 +1,7 @@
 """Analytic bias corrections for the linear least-squares estimator.
 
 The corrected estimator is ``β† = β̂ + D̂⁻¹ (b/N + c/T + b₁/T)`` with
-``D̂ = Z'Z / NT`` (Bai's ``Z``, from :mod:`pyife.linear.projection`):
+``D̂ = Z'Z / NT`` (Bai's ``Z``, from :func:`pyife.linear.estimator.bai_z`):
 
 - ``b`` — heteroskedasticity across units: Bai (2009, §7, eq. 23), term
   ``-B``; Su, Wang & Wang (2025, Thm 4.1 and §4.2), ``-(b₃ + b₅)``.
@@ -22,16 +22,16 @@ from __future__ import annotations
 
 import numpy as np
 
-from pyife.linear.projection import with_ones
-from pyife.panel import PanelData
+from pyife.projection import inverse_grams, project_out, with_ones
 
 
 def analytic_bias_correction(
-    panel: PanelData,
+    x: np.ndarray,
+    e: np.ndarray,
+    mask: np.ndarray,
     beta: np.ndarray,
     loadings: np.ndarray,
     factors: np.ndarray,
-    resid: np.ndarray,
     z: np.ndarray,
     *,
     unit: bool,
@@ -42,19 +42,22 @@ def analytic_bias_correction(
 ) -> np.ndarray:
     """Bias-corrected ``β† = β̂ + D̂⁻¹ (b/N + c/T + b₁/T)``, with ``D̂ = Z'Z / NT``.
 
-    Works on balanced and unbalanced panels. ``X`` enters within-transformed
-    when the model has additive effects (Bai 2009, §8). See
-    :func:`bias_numerators` for ``b``, ``c`` and ``b₁``.
+    Works on balanced and unbalanced panels. See :func:`bias_numerators` for
+    ``b``, ``c`` and ``b₁``.
 
     Parameters
     ----------
-    panel
-        The panel the model was fitted on.
-    beta, loadings, factors, resid
-        The fit: ``β̂`` ``(K,)``, ``Λ`` ``(N, R)``, ``F`` ``(T, R)``, and the
-        residuals in ``panel`` row order.
+    x
+        Regressors ``(N, T, K)``, zero at unobserved cells. Within-transformed
+        when the model has additive effects (Bai 2009, §8).
+    e
+        Residuals ``(N, T)``, zero at unobserved cells.
+    mask
+        Observed cells ``(N, T)``.
+    beta, loadings, factors
+        The fit: ``β̂`` ``(K,)``, ``Λ`` ``(N, R)``, and ``F`` ``(T, R)``.
     z
-        Bai's ``Z``, ``(n_obs, K)``.
+        Bai's ``Z`` on the observed cells, ``(n_obs, K)``.
     unit, time, intercept
         The additive effects in the model.
     lags
@@ -70,15 +73,10 @@ def analytic_bias_correction(
     """
     if beta.size == 0 or factors.shape[1] == 0:
         return beta.copy()
-    covariates = panel.X
-    if intercept or unit or time:
-        covariates = panel.demean(covariates, unit=unit, time=time, intercept=True)
-    x = panel.to_dense(np.asarray(covariates, dtype=float), fill=0.0)
-    e = panel.to_dense(np.asarray(resid, dtype=float), fill=0.0)
     b, c, b1 = bias_numerators(
         x,
         e,
-        panel.observation_mask(),
+        mask,
         loadings,
         factors,
         unit=unit,
@@ -87,8 +85,7 @@ def analytic_bias_correction(
         lags=lags,
         dynamic=dynamic,
     )
-    n_units, n_times = panel.n_units, panel.n_times
-    z = np.asarray(z, dtype=float).reshape(panel.n_obs, -1)
+    n_units, n_times = mask.shape
     d = z.T @ z / (n_units * n_times)
     return beta + np.linalg.solve(d, b / n_units + c / n_times + b1 / n_times)
 
@@ -112,13 +109,16 @@ def bias_numerators(
     ``h_i = (λ_i, 1)`` for the unit-side and time-side bases (the ones only
     with unit or time effects), ``G_i = Σ_t d_it g_t g_t'`` and
     ``H_t = Σ_i d_it h_i h_i'``. Project each regressor on the tangent space
-    of the fit (SWW eq. 4.3)::
+    of the fit (SWW eq. 4.3) with :func:`pyife.projection.project_out`::
 
         x_it ≈ δ_i' g_t + ω_t' h_i  (+ μ when ``constant``)
 
-    and let ``δ*_i`` be the part of ``δ_i`` on ``f_t`` (zero on the ones) and
-    ``ω*_t`` the part of ``ω_t`` on ``λ_i``. ``M_{Λ,t} δ*`` is the residual
-    of ``δ*_j`` regressed on ``h_j`` over the units seen at ``t``;
+    ``(δ, ω)`` is identified only up to moves that leave the fit unchanged;
+    the projections ``M_Λ`` and ``M_F`` below remove those moves, so the bias
+    terms do not depend on the choice. Let ``δ*_i`` be the part of ``δ_i`` on
+    ``f_t`` (zero on the ones) and ``ω*_t`` the part of ``ω_t`` on ``λ_i``.
+    ``M_{Λ,t} δ*`` is the residual of ``δ*_j`` regressed on ``h_j`` over the
+    units seen at ``t``;
     ``M_{F,i} ω*`` the residual of ``ω*_s`` on ``g_s`` over the periods
     of unit ``i``. Then, with ``k_ℓ = 1 - |ℓ|/(lags + 1)``::
 
@@ -165,11 +165,10 @@ def bias_numerators(
     n_factors = factors.shape[1]
     unit_basis = with_ones(factors, unit)
     time_basis = with_ones(loadings, time)
-    unit_inverse = _inverse_grams(mask, unit_basis)
-    time_inverse = _inverse_grams(mask.T, time_basis)
-    delta, omega = _tangent_coefficients(
-        x, mask, unit_basis, time_basis, unit_inverse, constant=constant
-    )
+    unit_inverse = inverse_grams(mask, unit_basis)
+    time_inverse = inverse_grams(mask.T, time_basis)
+    tangent = project_out(x, mask, unit_basis, time_basis, constant=constant)
+    delta, omega = tangent.unit_coef, tangent.time_coef
     delta_f = _pad(delta[:, :n_factors], time_basis.shape[1])
     omega_l = _pad(omega[:, :n_factors], unit_basis.shape[1])
 
@@ -199,62 +198,6 @@ def bias_numerators(
             b1 += np.einsum("it,it,itk->k", e[:, t], hat, x[:, s])
         b1 /= n_units
     return b, c, b1
-
-
-def _tangent_coefficients(
-    x: np.ndarray,
-    mask: np.ndarray,
-    unit_basis: np.ndarray,
-    time_basis: np.ndarray,
-    unit_inverse: np.ndarray,
-    *,
-    constant: bool,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Least-squares ``x_it ≈ δ_i' g_t + ω_t' h_i (+ μ)`` on the observed cells.
-
-    Profiles out ``δ_i`` unit by unit and solves the normal equations for
-    ``(ω, μ)`` directly, so the fit is exact. ``(δ, ω)`` is identified only
-    up to moves that leave the fit unchanged (e.g. ``δ_i + A λ_i``,
-    ``ω_t - A' f_t``); the bias terms do not depend on the choice, so the
-    minimum-norm solution is used.
-
-    Returns
-    -------
-    tuple of numpy.ndarray
-        ``δ`` ``(N, q_unit, K)`` and ``ω`` ``(T, q_time, K)``.
-    """
-    n_units, n_times, n_cov = x.shape
-    n_time_coef = time_basis.shape[1]
-    size = n_times * n_time_coef + constant
-    gram = np.zeros((size, size))
-    rhs = np.zeros((size, n_cov))
-
-    def design_of(i: int, seen: np.ndarray) -> np.ndarray:
-        # Rebuilt on use: keeping all N designs would take N·T²·q memory.
-        design = np.kron(np.eye(n_times)[seen], time_basis[i])
-        return np.column_stack([design, np.ones(design.shape[0])]) if constant else design
-
-    for i in range(n_units):
-        seen = mask[i] > 0
-        basis = unit_basis[seen]
-        resid_maker = np.eye(basis.shape[0]) - basis @ unit_inverse[i] @ basis.T
-        design = design_of(i, seen)
-        gram += design.T @ resid_maker @ design
-        rhs += design.T @ resid_maker @ x[i, seen]
-    solution = np.linalg.lstsq(gram, rhs, rcond=None)[0]
-
-    delta = np.zeros((n_units, unit_basis.shape[1], n_cov))
-    for i in range(n_units):
-        seen = mask[i] > 0
-        left = x[i, seen] - design_of(i, seen) @ solution
-        delta[i] = unit_inverse[i] @ unit_basis[seen].T @ left
-    omega = solution[: n_times * n_time_coef].reshape(n_times, n_time_coef, n_cov)
-    return delta, omega
-
-
-def _inverse_grams(mask: np.ndarray, basis: np.ndarray) -> np.ndarray:
-    """``(Σ_s mask_js b_s b_s')⁻¹`` for each row ``j`` of ``mask``, ``(J, q, q)``."""
-    return np.linalg.pinv(np.einsum("js,sa,sb->jab", mask, basis, basis))
 
 
 def _pad(coef: np.ndarray, width: int) -> np.ndarray:

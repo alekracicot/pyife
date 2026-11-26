@@ -17,7 +17,7 @@ sys.path.insert(0, str(BENCHMARKS))
 from benchmark import DEFAULT_ESTIMATORS, applies, run, run_tasks
 from designs import DESIGNS, SUITES, Design
 from dgp import LinearIFEDGP, _observed_mask
-from report import markdown_table, summarize
+from report import head_to_head, markdown_table, problems, summarize
 
 
 def test_dgp_matches_the_linear_ife_equation() -> None:
@@ -32,8 +32,8 @@ def test_dgp_matches_the_linear_ife_equation() -> None:
         additive_time_fe=True,
     )
     world = dgp.simulate(7)
-    y = world.panel.to_dense_outcome()
-    x = world.panel.to_dense_covariates()
+    y = world.panel.to_dense(world.panel.y)
+    x = world.panel.to_dense(world.panel.X)
     expected = (
         np.einsum("ntk,k->nt", x, world.beta)
         + world.unit_fe[:, None]
@@ -51,8 +51,8 @@ def test_missing_cells_keep_every_unit_and_time() -> None:
     dgp = LinearIFEDGP(n=8, t=6, r=1, beta=(1.0,), missing_rate=0.4)
     world = dgp.simulate(1)
     mask = world.panel.observation_mask()
-    y = world.panel.to_dense_outcome()
-    x = world.panel.to_dense_covariates()
+    y = world.panel.to_dense(world.panel.y)
+    x = world.panel.to_dense(world.panel.X)
     expected = (
         np.einsum("ntk,k->nt", x, world.beta)
         + world.unit_fe[:, None]
@@ -105,8 +105,8 @@ def _original_draw(dgp: LinearIFEDGP, seed: int) -> tuple[np.ndarray, np.ndarray
 def test_default_knobs_reproduce_the_original_draw(dgp: LinearIFEDGP) -> None:
     x, y = _original_draw(dgp, seed=11)
     world = dgp.simulate(11)
-    np.testing.assert_array_equal(world.panel.to_dense_covariates(), x)
-    np.testing.assert_array_equal(world.panel.to_dense_outcome(), y)
+    np.testing.assert_array_equal(world.panel.to_dense(world.panel.X), x)
+    np.testing.assert_array_equal(world.panel.to_dense(world.panel.y), y)
 
 
 def test_regressor_knobs_add_unit_and_time_terms() -> None:
@@ -114,7 +114,7 @@ def test_regressor_knobs_add_unit_and_time_terms() -> None:
     loaded = LinearIFEDGP(n=7, t=6, r=2, beta=(1.0, 2.0), x_unit_loading=2.0, x_time_loading=3.0)
     base, world = plain.simulate(5), loaded.simulate(5)
     extra = 2.0 * world.loadings.sum(axis=1)[:, None] + 3.0 * world.factors.sum(axis=1)[None, :]
-    difference = world.panel.to_dense_covariates() - base.panel.to_dense_covariates()
+    difference = world.panel.to_dense(world.panel.X) - base.panel.to_dense(base.panel.X)
     np.testing.assert_allclose(difference, np.repeat(extra[:, :, None], 2, axis=2))
     np.testing.assert_array_equal(world.epsilon, base.epsilon)
 
@@ -144,7 +144,7 @@ def test_hetero_time_variance_rises_with_the_first_factor() -> None:
 
 def test_ar1_noise_has_the_lag_one_autocorrelation_and_unit_variance() -> None:
     world = LinearIFEDGP(n=50, t=400, r=1, beta=(1.0,), x_loading=0.0, ar1=0.5).simulate(0)
-    eta = world.panel.to_dense_covariates()[:, :, 0]  # X is eta at x_loading = 0
+    eta = world.panel.to_dense(world.panel.X)[:, :, 0]  # X is eta at x_loading = 0
     for series in (world.epsilon, eta):
         lag = np.mean(series[:, 1:] * series[:, :-1]) / np.mean(series**2)
         assert lag == pytest.approx(0.5, abs=0.03)
@@ -170,7 +170,7 @@ def test_suites_name_known_designs() -> None:
     for members in SUITES.values():
         assert set(members) <= set(DESIGNS)
     assert len(SUITES["core"]) == 16
-    assert len(SUITES["standard"]) == 12
+    assert len(SUITES["standard"]) == 14
     assert SUITES["all"] == tuple(DESIGNS)
     assert set(SUITES["core"]) | set(SUITES["inference"]) | set(SUITES["features"]) == set(DESIGNS)
     assert {"baseline", "hetero_unit", "hetero_time", "ar1"} <= set(SUITES["inference"])
@@ -186,6 +186,38 @@ def test_markdown_table_pads_and_aligns() -> None:
     assert lines[0] == "| design |    x |"
     assert lines[1] == "| ------ | ---: |"
     assert lines[3] == "| long   | 10.0 |"
+
+
+def test_head_to_head_names_the_winner() -> None:
+    rows = []
+    for rep in range(4):
+        error = 0.1 if rep % 2 else -0.1
+        for estimator, scale, seconds in (("linear_ife", 1.0, 0.01), ("xtife", 2.0, 0.05)):
+            rows.append(
+                {
+                    "design": "d",
+                    "rep": rep,
+                    "estimator": estimator,
+                    "coef": "x1",
+                    "beta_true": 1.0,
+                    "beta_hat": 1.0 + scale * error,
+                    "se": 0.1,
+                    "converged": not (estimator == "xtife" and rep == 0),
+                    "n_iter": 10,
+                    "seconds": seconds,
+                    "message": "",
+                }
+            )
+    results = pd.DataFrame(rows)
+    summary = summarize(results)
+    row = head_to_head(summary).iloc[0]
+    assert (row["true β"], row["mean β̂"]) == ("1", "1.0000 vs 1.0000")
+    assert row["rmse"] == "0.1000 vs 0.2000"
+    assert row["coverage"] == "1.00 vs 0.00"  # ±0.2 errors, SE 0.1: ±0.196 misses
+    assert row["accuracy"] == "**pyife**"
+    assert row["speed"] == "**pyife 5×**"
+    assert row["not converged"] == "0% vs 25%"
+    assert problems(summary)["estimator"].tolist() == ["xtife"]
 
 
 def _small(name: str, **changes: object) -> LinearIFEDGP:
@@ -207,7 +239,8 @@ def test_run_writes_one_report(tmp_path: Path) -> None:
     assert results["se"].notna().all()
     assert [path.name for path in tmp_path.iterdir()] == ["report.md"]
     report = out.read_text()
-    assert "## Flags" in report
+    assert "## pyife against R\n\nNo R reference ran." in report
+    assert "## Failures and non-convergence\n\nNone" in report
     assert "## Coverage of the 95% interval" in report
     assert "small_k2 · x2" in report
     assert "4 replications per design" in report
@@ -223,8 +256,7 @@ def test_fits_that_hit_max_iter_are_kept_and_counted(tmp_path: Path) -> None:
     assert summary["not_converged"].tolist() == [1.0]
     assert summary["failed"].tolist() == [0]
     report = out.read_text()
-    assert "## Not converged in 1 iterations" in report
-    assert "not converged 100%" in report
+    assert "| small_slow | linear_ife |    0/3 |          100% |" in report
 
 
 def test_estimators_run_only_where_they_apply() -> None:
@@ -263,7 +295,6 @@ def test_run_with_the_inference_estimators(tmp_path: Path) -> None:
         np.testing.assert_array_equal(wide[name], wide["linear_ife"])
     for name in ("linear_ife_bc", "linear_ife_jk"):
         assert not np.allclose(wide[name], wide["linear_ife"])
-    assert "share β̂ with linear_ife" in out.read_text()
 
 
 def test_analytic_bias_correction_runs_on_missing_cells(tmp_path: Path) -> None:
@@ -315,7 +346,7 @@ def test_lag_y_adds_the_lagged_outcome() -> None:
     assert world.covariate_names == ("ylag", "x1")
     assert panel.n_times == 9 and panel.is_balanced
     np.testing.assert_allclose(world.beta, [0.5, 1.0])
-    y, ylag = panel.to_dense_outcome(), panel.to_dense_covariates()[:, :, 0]
+    y, ylag = panel.to_dense(panel.y), panel.to_dense(panel.X)[:, :, 0]
     np.testing.assert_allclose(ylag[:, 1:], y[:, :-1])
 
 
