@@ -90,8 +90,9 @@ noted) and are reproducible from it.
       and spread-out noise. Every other pyife fit converged; R stops early on
       `hetero_miss20` (xtife, 2%) and `strong_x` (fect, 4%).
     - Done when: unweighted missing-cell fits use the same path as weighted
-      fits, and the benchmark shows no loss. Re-measure first: part of the
-      EM failures came from the intercept step (item 9, now fixed).
+      fits, and the benchmark shows no loss. After item 9 the 30% on
+      `weighted_miss20` is unchanged, so it is EM's slowness, not the
+      intercept step.
 11. **Store only the observed cells.**
     - Evidence: the solvers hold dense `N × T` grids. At 2,500 × 300 with 42%
       missing the peak is 91 MB, but a network panel with 50,000 routes and
@@ -136,6 +137,28 @@ noted) and are reproducible from it.
     is a weighted linear fit.
 
 ## Log
+
+### 2026-11-26 · Lone intercept fitted beside the factors
+
+With an intercept and no unit or time effects, μ now enters the β step as a
+column of ones; before, the grand mean was removed first (balanced) or
+re-removed from the completed grid each sweep (EM). Removing the mean of
+λ'f raises its rank, so the old fit was not least squares when λ'f has a
+nonzero mean, and the EM step was not a descent step (its SSR rose with
+more sweeps on 8 of 50 `weighted_miss20` draws). The benchmark now scores
+pyife and R against the true β, and two designs give λ'f a mean of 1:
+
+| design | true β | pyife | xtife | fect |
+|---|---|---|---|---|
+| `level` (balanced) | 1 | 1.007, RMSE 0.030, coverage 0.96 | 1.270, RMSE 0.276, coverage 0.00 | 1.270, RMSE 0.276 |
+| `level_miss20` | 1 | 1.007, RMSE 0.032, coverage 0.94 | 1.007 (fits no level; right here, μ = 0) | 0.912, RMSE 0.119 |
+
+Elsewhere the change is small and mixed (same draws): `strong_x` bias
++0.0145 → +0.0133; `hetero_both` uncorrected bias −0.0296 → −0.0328 (RMSE
+0.0432 → 0.0466, now behind xtife), but its analytic correction still
+covers 0.92 against xtife_bc's 0.84; `k2_r2 · x2` bias −0.0052 → −0.0065,
+now just flagged. `linear_ife_unweighted` on `weighted_miss20` still stops
+at 200 sweeps on 30% of draws: that part is EM's slowness (item 10).
 
 ### 2026-11-26 · Simplify the package
 
