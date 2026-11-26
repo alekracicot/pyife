@@ -251,7 +251,8 @@ Z_i = M_F X_i - \frac{1}{N}\sum_{k} a_{ik} M_F X_k,
 \qquad a_{ik} = \lambda_i'(\Lambda'\Lambda/N)^{-1}\lambda_k .
 $$
 
-`project_out_factors` in `linear/projection.py`:
+`bai_z` in `linear/estimator.py`, which calls the shared kernel `project_out`
+in `projection.py` (also used for the within transform and the bias terms):
 
 ```text
 G = X on the observed cells, 0 elsewhere            # N × T × K

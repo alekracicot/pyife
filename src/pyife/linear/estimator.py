@@ -1,10 +1,9 @@
 """Linear interactive fixed effects estimator.
 
 Bai (2009) least squares, solved in :mod:`pyife.linear.solver`. Its scores
-use Bai's ``Z`` (:mod:`pyife.linear.projection`), the shared
-:mod:`pyife.covariance` turns them into any covariance, and
-:mod:`pyife.linear.bias` holds the analytic bias corrections. See
-``docs/linear_ife.md``.
+use Bai's ``Z`` (:func:`bai_z`), the shared :mod:`pyife.covariance` turns
+them into any covariance, and :mod:`pyife.linear.bias` holds the analytic
+bias corrections. See ``docs/linear_ife.md``.
 """
 
 from __future__ import annotations
@@ -21,9 +20,9 @@ import pandas as pd
 from pyife.covariance import CovType, check_cov_type
 from pyife.exceptions import ConvergenceWarning
 from pyife.linear.bias import analytic_bias_correction
-from pyife.linear.projection import project_out_factors
 from pyife.linear.solver import LSFit, iterative_least_squares
 from pyife.panel import PanelData
+from pyife.projection import project_out, with_ones
 from pyife.resampling import split_panel_jackknife
 from pyife.results import IFEResults
 
@@ -265,7 +264,7 @@ class LinearIFE:
         return min(fits, key=lambda fit: float(weights @ fit.resid**2))
 
     def _z(self, results: IFEResults) -> np.ndarray:
-        return project_out_factors(
+        return bai_z(
             results.panel.X, results.panel, results.loadings, results.factors, **self._effects()
         )
 
@@ -295,3 +294,58 @@ class LinearIFE:
             bias_correction=self.bias_correction,
             params_uncorrected=results.params,
         )
+
+
+def bai_z(
+    values: np.ndarray,
+    panel: PanelData,
+    loadings: np.ndarray,
+    factors: np.ndarray,
+    *,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+) -> np.ndarray:
+    """Bai's ``Z``: ``values`` projected off the fitted factor model, on the observed cells.
+
+    The least-squares fit profiles out ``Λ``, ``F`` and the additive effects.
+    The part of ``X`` that identifies ``β`` is ``X`` minus its projection on
+    the directions those parameters can move the fit in:
+    ``λ_i' a_t + b_i' f_t`` (+ ``c_i`` with unit effects) (+ ``d_t`` with time
+    effects) (+ a constant when the level is the only effect). On a balanced
+    panel this is ``M_Λ X M_F``, Bai's (2009, §6)
+    ``Z_i = M_F X_i - (1/N) Σ_k a_ik M_F X_k``. With observation weights every
+    regression is weighted, which gives the ``Z`` of weighted least squares.
+
+    Parameters
+    ----------
+    values
+        Long array, ``(n_obs,)`` or ``(n_obs, K)``, in ``panel`` row order.
+    panel
+        The panel the factors were fitted on; its weights are used.
+    loadings, factors
+        Fitted ``Λ`` ``(N, R)`` and ``F`` ``(T, R)``.
+    unit, time, intercept
+        The additive effects in the model.
+
+    Returns
+    -------
+    numpy.ndarray
+        Same shape as ``values``.
+    """
+    array = np.asarray(values, dtype=float)
+    weight = panel.to_dense(np.ones(panel.n_obs) if panel.weights is None else panel.weights, 0.0)
+    fit = project_out(
+        panel.to_dense(array.reshape(panel.n_obs, -1), fill=0.0),
+        weight,
+        with_ones(factors, unit),
+        with_ones(loadings, time),
+        constant=intercept and not (unit or time),
+    )
+    if not fit.converged:
+        warnings.warn(
+            "Projecting X off the factors did not settle; standard errors may be off.",
+            ConvergenceWarning,
+            stacklevel=2,
+        )
+    return fit.resid[panel.unit_codes, panel.time_codes].reshape(array.shape)

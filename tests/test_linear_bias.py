@@ -12,7 +12,7 @@ from simulate import ife_panel, panel_from_grid, random_mask
 
 from pyife import LinearIFE, PanelData
 from pyife.linear.bias import analytic_bias_correction, bias_numerators
-from pyife.linear.projection import project_out_factors
+from pyife.linear.estimator import bai_z
 
 EFFECTS = [
     {"unit": False, "time": False, "intercept": False},
@@ -55,7 +55,7 @@ def _fit(panel: PanelData, effects: dict[str, bool]):
 
 def _corrected(panel: PanelData, effects: dict[str, bool], **kwargs) -> tuple[np.ndarray, object]:
     fit = _fit(panel, effects)
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     beta = analytic_bias_correction(
         panel, fit.params.to_numpy(), fit.loadings, fit.factors, fit.resid, z, **effects, **kwargs
     )
@@ -125,7 +125,7 @@ def test_balanced_equals_bai(effects: dict[str, bool], lags: int) -> None:
     x = panel.to_dense(np.asarray(x))
     e = panel.to_dense(fit.resid)
     b, c = _bai_reference(x, e, fit.loadings, fit.factors, _bartlett_omega(e, lags))
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     expected = fit.params + np.linalg.solve(
         z.T @ z / panel.n_obs, b / panel.n_units + c / panel.n_times
     )
@@ -138,13 +138,13 @@ def test_lone_intercept_is_partialled_out_with_the_factors() -> None:
     effects = {"unit": False, "time": False, "intercept": True}
     corrected, fit = _corrected(panel, effects)
     none = {"unit": False, "time": False, "intercept": False}
-    z_x = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **none)
-    z_1 = project_out_factors(np.ones(panel.n_obs), panel, fit.loadings, fit.factors, **none)
+    z_x = bai_z(panel.X, panel, fit.loadings, fit.factors, **none)
+    z_1 = bai_z(np.ones(panel.n_obs), panel, fit.loadings, fit.factors, **none)
     gamma = z_1 @ z_x / (z_1 @ z_1)
     x = panel.to_dense(panel.X - gamma)
     e = panel.to_dense(fit.resid)
     b, c = _bai_reference(x, e, fit.loadings, fit.factors, np.diag((e**2).mean(axis=0)))
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     expected = fit.params + np.linalg.solve(
         z.T @ z / panel.n_obs, b / panel.n_units + c / panel.n_times
     )

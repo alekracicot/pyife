@@ -129,13 +129,13 @@ def test_row_order_does_not_change_the_covariance(cov_type: str) -> None:
 )
 def test_df_resid_counts_the_space_z_is_projected_off(unit: bool, time: bool) -> None:
     """``n_obs - K - df`` is the rank of the projection that makes Bai's ``Z``."""
-    from pyife.linear.projection import project_out_factors
+    from pyife.linear.estimator import bai_z
 
     panel, _ = ife_panel(0, n=7, t=6, r=2)
     rng = np.random.default_rng(1)
     loadings, factors = rng.normal(size=(7, 2)), rng.normal(size=(6, 2))
     effects = {"unit": unit, "time": time, "intercept": True}
-    kept = project_out_factors(np.eye(panel.n_obs), panel, loadings, factors, **effects)
+    kept = bai_z(np.eye(panel.n_obs), panel, loadings, factors, **effects)
     model = LinearIFE(2, additive_unit_fe=unit, additive_time_fe=time)
     assert model.df_resid(panel) == np.linalg.matrix_rank(kept, tol=1e-6) - panel.n_covariates
     if unit and time:

@@ -7,7 +7,7 @@ import pytest
 from simulate import ife_panel
 
 from pyife import LinearIFE
-from pyife.linear.projection import project_out_factors
+from pyife.linear.estimator import bai_z
 
 
 def _bai_z(x: np.ndarray, loadings: np.ndarray, factors: np.ndarray) -> np.ndarray:
@@ -40,7 +40,7 @@ def test_balanced_z_equals_bai(unit: bool, time: bool, intercept: bool) -> None:
     x = panel.X
     if intercept:
         x = np.asarray(panel.demean(x, unit=unit, time=time, intercept=True))
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     expected = _bai_z(panel.to_dense(x)[:, :, 0], fit.loadings, fit.factors)
     np.testing.assert_allclose(panel.to_dense(z)[:, :, 0], expected, atol=1e-10)
 
@@ -48,7 +48,7 @@ def test_balanced_z_equals_bai(unit: bool, time: bool, intercept: bool) -> None:
 def test_r0_two_way_z_is_the_within_transform() -> None:
     panel, _ = ife_panel(1)
     empty = (np.zeros((panel.n_units, 0)), np.zeros((panel.n_times, 0)))
-    z = project_out_factors(panel.X, panel, *empty, unit=True, time=True, intercept=True)
+    z = bai_z(panel.X, panel, *empty, unit=True, time=True, intercept=True)
     within = panel.demean(panel.X, unit=True, time=True, intercept=True)
     np.testing.assert_allclose(z, within, atol=1e-10)
 
@@ -58,11 +58,11 @@ def test_unbalanced_z_is_orthogonal_to_the_tangent_space() -> None:
     effects = {"unit": True, "time": True, "intercept": True}
     model = LinearIFE(n_factors=2, additive_unit_fe=True, additive_time_fe=True, cov_type=None)
     fit = model.fit(panel)
-    z = project_out_factors(panel.X, panel, fit.loadings, fit.factors, **effects)
+    z = bai_z(panel.X, panel, fit.loadings, fit.factors, **effects)
     grid = panel.to_dense(z, fill=0.0)[:, :, 0]
     unit_basis = np.column_stack([fit.factors, np.ones(panel.n_times)])
     time_basis = np.column_stack([fit.loadings, np.ones(panel.n_units)])
     np.testing.assert_allclose(grid @ unit_basis, 0.0, atol=1e-8)  # each unit's path ⟂ F, 1
     np.testing.assert_allclose(grid.T @ time_basis, 0.0, atol=1e-8)  # each period ⟂ Λ, 1
-    again = project_out_factors(z, panel, fit.loadings, fit.factors, **effects)
+    again = bai_z(z, panel, fit.loadings, fit.factors, **effects)
     np.testing.assert_allclose(again, z, atol=1e-8)
