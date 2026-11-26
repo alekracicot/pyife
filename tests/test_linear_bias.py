@@ -277,9 +277,14 @@ def test_bias_numerators_match_xtife(tmp_path: Path) -> None:
     """
     panel = _hetero_panel(9)
     r = _run_r(tmp_path, panel, R_BIAS)
-    fit = _fit(panel, {"unit": False, "time": False, "intercept": True})
+    # xtife removes the grand mean once, then fits the factors; pyife fits the
+    # level beside the factors. Compare the bias terms on xtife's estimator.
+    centered = panel.frame.assign(y=panel.frame["y"] - panel.y.mean())
+    centered["x1"] = centered["x1"] - centered["x1"].mean()
+    demeaned = panel.with_frame(centered)
+    fit = _fit(demeaned, {"unit": False, "time": False, "intercept": False})
     np.testing.assert_allclose(fit.params, r["raw"], atol=1e-8)
-    x = panel.to_dense(np.asarray(panel.demean(panel.X, intercept=True)))
+    x = demeaned.to_dense(demeaned.X)
     e = panel.to_dense(fit.resid)
     b, c, _ = bias_numerators(x, e, panel.observation_mask(), fit.loadings, fit.factors)
     m_f = np.eye(panel.n_times) - _hat(fit.factors)

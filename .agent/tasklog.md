@@ -73,17 +73,9 @@ noted) and are reproducible from it.
 
 ### Estimator and solver
 
-9. **Decide the intercept-only convention.**
-   - Evidence: with `intercept=True` and no additive effects, the unweighted
-     paths demean first and then fit the factors, as Bai, `xtife`, and `fect`
-     do. The weighted path fits `μ` and `λ'f` jointly, which is exact least
-     squares. The two differ by about 1e-3 in β̂.
-     The same split shows up in Bai's `Z`: `bai_z` takes the
-     constant out of the tangent directions (the `Z` of the joint fit), so
-     with an intercept alone it differs from `M_Λ (X - x̄) M_F` (the `Z` of
-     demean-first).
-   - Done when: one convention is used for the fit and for `Z`, documented in
-     `docs/linear_ife.md` §2, with a test of `Z` for the intercept-only model.
+9. **Done (2026-11-26): the intercept-only convention.** A lone `μ` is now
+   fitted beside the factors as a column of ones, on every path. See the
+   log entry of that date.
 10. **Use one path for every incomplete panel.**
     - Evidence: the weighted alternating regressions converge in 22–78 sweeps
       on over-specified fits, where EM can hit `max_iter=1000` (the CV test
@@ -98,7 +90,8 @@ noted) and are reproducible from it.
       and spread-out noise. Every other pyife fit converged; R stops early on
       `hetero_miss20` (xtife, 2%) and `strong_x` (fect, 4%).
     - Done when: unweighted missing-cell fits use the same path as weighted
-      fits, and the benchmark shows no loss.
+      fits, and the benchmark shows no loss. Re-measure first: part of the
+      EM failures came from the intercept step (item 9, now fixed).
 11. **Store only the observed cells.**
     - Evidence: the solvers hold dense `N × T` grids. At 2,500 × 300 with 42%
       missing the peak is 91 MB, but a network panel with 50,000 routes and

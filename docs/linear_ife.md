@@ -33,13 +33,19 @@ $$
   $\alpha_i$ and $\gamma_t$, $\mu$ is removed by the within transform.
 - $R = 0$ is allowed: pooled OLS, or the within (one-way / two-way FE)
   estimator when flags are on.
-- **Level only.** With `intercept=True` and no unit or time effects, the
-  balanced path removes the grand mean once and then fits $R$ factors, as
-  `xtife` and `fect` do. That is the least-squares estimate of the model
-  above only when the interactive term has mean zero ($\iota'\Lambda = 0$
-  or $\iota'F = 0$, the restriction in Bai §8). Otherwise the demeaned
-  $\lambda_i'f_t$ has rank up to $R + 2$. Unit, time, and two-way effects
-  have no such restriction: the within transform keeps the rank at $R$.
+- **Level only.** With `intercept=True` and no unit or time effects, $\mu$
+  is fitted beside the factors: it enters the $\beta$ step as a column of
+  ones, on every path. That is the least-squares estimate of the model
+  above. Removing the grand mean first, as `xtife` and `fect` do, is least
+  squares only when the interactive term has mean zero ($\iota'\Lambda = 0$
+  or $\iota'F = 0$, the restriction in Bai §8): "constant plus rank $R$" is
+  not "demean, then rank $R$", since $\lambda_i'f_t - \overline{\lambda'f}$
+  has rank up to $R + 1$. On a noise-free panel with
+  $\overline{\lambda'f} \ne 0$, demean-first misses $\beta$ (tests); and
+  on an incomplete panel, re-demeaning the completed grid each EM sweep is
+  not a descent step, so the SSR can rise (3.2). Unit, time, and two-way
+  effects have no such issue: the within transform keeps the rank at $R$
+  and is orthogonal to the centered factor term.
 
 **Normalization** (Bai eq. (6)–(7)): $F'F/T = I_R$ and $\Lambda'\Lambda$
 diagonal, columns ordered by decreasing singular value. The remaining sign is
@@ -94,6 +100,7 @@ $(\beta, \mu, F, \gamma)$ on the weighted path (3.4).
 | Panel | Path | Section |
 |-------|------|---------|
 | Unweighted, complete, or without factors | Demean once, Bai's iteration | 3.1 |
+| Unweighted, level only (no unit or time effects) | 3.1 or 3.2 with $\mu$ as a column of ones in $X$ | 2 |
 | Unweighted, missing cells, with factors | EM on the full grid | 3.2 |
 | Weighted (any) | Weighted regressions per unit and per period | 3.4 |
 
@@ -129,13 +136,25 @@ $G = \mu + \alpha + \gamma + \Lambda F'$ on the full grid.
 ```text
 sweep(β, G):
     G[observed] = Y - Xβ                      # missing cells keep G
-    μ = mean(G)
+    μ = mean(G)                               # only with unit or time effects
     α = row_means(G) - μ                      # only if unit
     γ = col_means(G) - μ                      # only if time
     F, Λ = factor_step(G - μ - α - γ, R, start=F)
     G = μ + α + γ + Λ F'
     return P (Y - G[observed]), G
 ```
+
+Why the SSR on the observed cells never rises. Write $Z$ for the filled
+grid and $M$ for the current fit. For any candidate fit $M'$,
+$\lVert Z - M' Vert^2 = \sum_{\mathcal{O}} (r - M')^2 + \sum_{	ext{missing}} (M - M')^2
+\ge \mathrm{SSR}(M')$, with equality at $M' = M$. So if the refit $M_{	ext{new}}$
+minimizes $\lVert Z - M' Vert^2$ over the model, then
+$\mathrm{SSR}(M_{	ext{new}}) \le \lVert Z - M_{	ext{new}} Vert^2 \le \lVert Z - M Vert^2 = \mathrm{SSR}(M)$,
+and the $eta$ step only lowers it further. Means then $R$ components are
+that minimizer with unit or time effects (the within transform is
+orthogonal to the centered factor term), but not with a lone $\mu$, where
+the best constant depends on the factors. A lone $\mu$ therefore enters $X$
+as a column of ones (§2), and the refit removes nothing.
 
 One refit of $G$ per $\beta$ update. An inner loop that refits $G$ to
 convergence for each $\beta$ reaches the same fixed point with many more
@@ -190,11 +209,8 @@ weighted SSR never goes up, however spread the weights. (Majorization,
 Kiers 1997, pulls each cell $w/\max w$ of the way to the data per sweep and
 stalls when weights span orders of magnitude.)
 
-**Known limitation.** With an intercept and no additive effects, this path
-fits $\mu$ and $\Lambda F'$ jointly, which is exact least squares, while the
-unweighted paths demean first (3.1), as `xtife` and `fect` do. The two
-differ by about $10^{-3}$ in $\hat\beta$. With unit or time effects the paths
-agree.
+With an intercept and no additive effects, this path fits $\mu$ and
+$\Lambda F'$ jointly, as the unweighted paths do (§2, level only).
 
 Weights of 1 reproduce the unweighted fit with additive effects; at
 $R = 0$ the fit equals statsmodels' WLS. $Z$ (4.1) uses weighted per-unit and
@@ -424,7 +440,7 @@ counterfactuals: fit on untreated cells, predict the treated ones (the
 
 | Topic | pyife | `xtife` / `fect` |
 |-------|-------|------------------|
-| No additive effects | `intercept=True` removes the grand mean; `False` removes nothing | `force="none"`: balanced `ife` and `fect` remove the grand mean; `ife_unbalanced` does not |
+| No additive effects | `intercept=True` fits $\mu$ beside the factors (least squares); `False` fits no level | `force="none"`: balanced `ife` and `fect` remove the grand mean first; `ife_unbalanced` fits no level |
 | Iteration | Alternating (Bai, after eq. 13) | `xtife`: concentrated (11)–(12). `fect`: alternating |
 | Stopping rule | Largest move of $\beta$ or the fitted values < `tol` (§3) | `fect`: $\lVert\Delta\beta\rVert_2$ |
 | Factor normalization | Always $F'F/T = I$ | Switches to $\Lambda'\Lambda/N = I$ when $N < T$ |
@@ -447,7 +463,9 @@ Only the intercept row changes $\beta$ at the fixed point.
   4. $F'F/T = I_R$ and $\Lambda'\Lambda$ diagonal.
   5. Noiseless panels recover $\beta$: complete, missing cells, and missing
      cells with unit or two-way effects.
-  6. The intercept recovers the level, on complete and incomplete panels.
+  6. The intercept recovers the level, on complete and incomplete panels,
+     also when $\lambda_i'f_t$ has a nonzero mean (noise-free, exact $\beta$
+     and $\mu$), and a longer EM run never has a higher SSR.
   7. The warm-started factor step equals the SVD; SQUAREM reaches the fixed
      point of a slow linear map in a tenth of the plain steps.
   8. Weighted fits: two-way $R = 0$ equals statsmodels WLS with dummies, and

@@ -97,7 +97,12 @@ def test_bai_ng_matches_xtife(tmp_path) -> None:
     subprocess.run(command, capture_output=True, text=True, check=True)
     expected = pd.read_csv(out_path)
 
-    result = select_n_factors(_panel(frame), r_max=5, tol=1e-12, max_iter=100000)
+    # xtife removes the grand mean once, then fits the factors; pyife fits the
+    # level beside the factors. Compare the criteria on xtife's estimator.
+    demeaned = frame.assign(y=frame["y"] - frame["y"].mean(), x=frame["x"] - frame["x"].mean())
+    result = select_n_factors(
+        _panel(demeaned), r_max=5, intercept=False, tol=1e-12, max_iter=100000
+    )
     for name in ("IC1", "IC2", "IC3"):
         np.testing.assert_allclose(result.table[name], expected[name], rtol=0, atol=1e-6)
     np.testing.assert_allclose(result.table["V"], expected["V_r"], rtol=1e-6)

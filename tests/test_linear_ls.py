@@ -215,6 +215,44 @@ def test_intercept_recovers_the_level(missing: bool) -> None:
     assert "Intercept:       2.5000" in fit.summary()
 
 
+@pytest.mark.parametrize("missing", [0.0, 0.25])
+def test_intercept_beside_factors_with_a_nonzero_mean(missing: float) -> None:
+    """``y = 2 + 1.5 x + λ'f`` exactly, with ``λ'f`` far from mean zero.
+
+    "Constant plus rank R" is not "demean, then rank R": removing the mean of
+    ``λ'f`` raises its rank. Least squares must still recover β and μ.
+    """
+    rng = np.random.default_rng(8)
+    loadings = 1.0 + 0.5 * rng.normal(size=(30, 1))
+    factors = 1.0 + 0.5 * rng.normal(size=(25, 1))
+    interactive = loadings @ factors.T
+    covariates = rng.normal(size=(30, 25, 1)) + 0.5 * interactive[:, :, None]
+    outcome = 2.0 + 1.5 * covariates[:, :, 0] + interactive
+    mask = random_mask(rng, 30, 25, missing) if missing else None
+    fit = LinearIFE(1, cov_type=None, tol=1e-12, max_iter=20_000).fit(
+        panel_from_grid(outcome, covariates, mask)
+    )
+    np.testing.assert_allclose(fit.params, [1.5], atol=1e-6)
+    assert fit.intercept == pytest.approx(2.0, abs=1e-6)
+    assert fit.ssr < 1e-10
+
+
+@pytest.mark.filterwarnings("ignore::pyife.ConvergenceWarning")  # stops early on purpose
+def test_ssr_never_rises_with_more_sweeps() -> None:
+    """Each sweep is a descent step, so a longer run is never worse."""
+    rng = np.random.default_rng(9)
+    loadings = 1.0 + rng.normal(size=(40, 1))
+    factors = 1.0 + rng.normal(size=(40, 1))
+    interactive = loadings @ factors.T
+    covariates = rng.normal(size=(40, 40, 1)) + interactive[:, :, None]
+    noise = rng.normal(size=(40, 40)) * np.exp(1.5 * rng.normal(size=(40, 40)) / 2)
+    outcome = covariates[:, :, 0] + interactive + noise
+    panel = panel_from_grid(outcome, covariates, random_mask(rng, 40, 40, 0.2))
+    model = LinearIFE(1, cov_type=None, start="ols")
+    ssr = [replace(model, max_iter=k).fit(panel).ssr for k in (10, 40, 160, 640, 2560)]
+    assert all(b <= a * (1 + 1e-10) for a, b in zip(ssr[:-1], ssr[1:], strict=True))
+
+
 def test_intercept_off_reports_none() -> None:
     rng = np.random.default_rng(7)
     outcome, covariates = _noiseless_with_level(rng, level=0.0)

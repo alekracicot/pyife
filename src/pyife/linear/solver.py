@@ -18,6 +18,7 @@ The algorithm, with pseudocode and references, is in ``docs/linear_ife.md``.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -200,9 +201,33 @@ def iterative_least_squares(
     }
     if sample.weights is not None:
         return _weighted_least_squares(sample, **settings)
+    if intercept and not (unit or time):
+        return _with_level_regressor(sample, **settings)
     if sample.cells.size == sample.shape[0] * sample.shape[1] or n_factors == 0:
         return _complete_least_squares(sample, **settings)
     return _em_least_squares(sample, **settings)
+
+
+def _with_level_regressor(sample: Sample, *, start: np.ndarray | None, **settings) -> LSFit:
+    """Fit a lone level ``μ`` as one more regressor, a column of ones.
+
+    "Constant plus rank R" is not "remove the mean, then rank R": the mean of
+    ``λ'f`` need not be zero, and removing it raises its rank. Fitting ``μ``
+    beside ``β`` given the factors, and the factors given both, keeps every
+    block exact, so each sweep lowers the SSR and the fixed point is least
+    squares for the model (Bai 2009, eq. (1) with a level).
+    """
+    ones = np.ones((sample.y.size, 1))
+    augmented = dataclasses.replace(sample, X=np.column_stack([sample.X, ones]))
+    if start is not None:
+        start = _checked_start(start, sample.X.shape[1])
+        start = np.r_[start, np.mean(sample.y - sample.X @ start)]
+    settings["intercept"] = False
+    if sample.cells.size == sample.shape[0] * sample.shape[1] or settings["n_factors"] == 0:
+        fit = _complete_least_squares(augmented, start=start, **settings)
+    else:
+        fit = _em_least_squares(augmented, start=start, **settings)
+    return dataclasses.replace(fit, beta=fit.beta[:-1], intercept=float(fit.beta[-1]))
 
 
 def accelerated_fixed_point(
@@ -545,11 +570,14 @@ def _starting_beta(
     """Pooled least squares, or ``start`` after checking it has one entry per covariate."""
     if start is None:
         return project @ outcome
+    return _checked_start(start, project.shape[0])
+
+
+def _checked_start(start: np.ndarray, k: int) -> np.ndarray:
+    """``start`` as floats, checked to have one entry per covariate."""
     beta = np.asarray(start, dtype=float)
-    if beta.shape != (project.shape[0],):
-        raise ValueError(
-            f"start must have one entry per covariate ({project.shape[0]}), got shape {beta.shape}"
-        )
+    if beta.shape != (k,):
+        raise ValueError(f"start must have one entry per covariate ({k}), got shape {beta.shape}")
     return beta
 
 
