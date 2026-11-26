@@ -79,7 +79,7 @@ class LinearIFE:
     tol
         Stop when a sweep moves no entry of the solver state by more than
         ``tol``: ``β`` and the fitted values on the unweighted paths, ``β``
-        and the factors on the weighted path (``docs/linear_ife.md`` §3).
+        and the factors on the weighted path (``docs/linear_ife.md`` §2.5).
         Absolute, in the units of ``Y`` and ``β``.
     random_state
         Default seed for ``cov_type="bootstrap"``.
@@ -189,7 +189,7 @@ class LinearIFE:
         ``N-1`` / ``T-1`` for unit / time effects. Unit effects take the mean
         of each factor (``ι'F = 0``) and time effects the mean of each loading
         (``ι'Λ = 0``), so each gives ``R`` back. This is the dimension of the
-        space ``Z`` is projected off (``docs/linear_ife.md`` §4.1).
+        space ``Z`` is projected off (``docs/linear_ife.md`` §3.1).
         """
         n_units, n_times, r = panel.n_units, panel.n_times, self.n_factors
         unit, time = self.additive_unit_fe, self.additive_time_fe

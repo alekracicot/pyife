@@ -16,8 +16,8 @@ uv run python benchmarks/benchmark.py                    # Monte Carlo, ~1 min, 
 
 ## Rules
 
-- Start from the method doc (`docs/linear_ife.md`) and the paper in
-  `docs/papers/`. Cite the equation you implement.
+- Start from the method doc (`docs/linear_ife.md`) and the papers it
+  cites. Cite the equation you implement.
 - **Separate math from plumbing.** Math lives in pure functions: numpy arrays
   in, numpy arrays out. No `PanelData`, pandas, settings objects, or
   warnings inside them; return a `converged` flag instead of warning. Each
@@ -33,7 +33,7 @@ uv run python benchmarks/benchmark.py                    # Monte Carlo, ~1 min, 
 - Every feature gets a unit test with a known answer, and a Monte Carlo
   check when it changes estimates or standard errors.
 - When behavior changes, update the method doc, `docs/api.md`, and the
-  status table in `docs/README.md`.
+  status table in `README.md`.
 - Keep diffs small and match the local style. Short plain names, numpy
   docstrings, no clever code.
 - Use `uv` only. No pip, venv, or conda.

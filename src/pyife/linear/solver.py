@@ -1,11 +1,10 @@
 """Linear IFE by alternating least squares.
 
-Bai's (2009, §3.2) alternating iteration: given the interactive fit, least
-squares for β; given β, principal components of the residual. Missing cells
-are filled with the current fit before the factor step (EM). With weights,
-the factor step becomes weighted regressions of each unit and each period on
-its own cells. Each is one sweep of a map, iterated to its fixed point with
-SQUAREM.
+On a complete panel, Bai's (2009, after eq. 13) alternating iteration: given
+the interactive fit, least squares for β; given β, principal components of
+the residual. With missing cells or weights, regressions of each unit and
+each period on its own observed cells instead. Each is one sweep of a map,
+iterated to its fixed point with SQUAREM.
 
 Three things keep a sweep cheap. The factor step starts from the previous
 factors and takes a few subspace steps instead of a full SVD. β comes from a
@@ -207,7 +206,7 @@ def iterative_least_squares(
     if sample.weights is None and n_factors and not complete:
         # Missing cells: alternating regressions on the observed cells, with
         # weight 1 each. Same objective as EM, which can crawl when the
-        # factors are weakly identified (docs/linear_ife.md §3.2).
+        # factors are weakly identified (docs/linear_ife.md §2.3).
         sample = dataclasses.replace(sample, weights=np.ones(sample.y.size))
     if sample.weights is not None:
         return _weighted_least_squares(sample, **settings)

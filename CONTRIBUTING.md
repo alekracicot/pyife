@@ -24,14 +24,37 @@ tools are in the `dev` dependency group, which `uv sync` installs. Do not add
 
 Adding another runtime dependency needs a reason in the pull request.
 
+## Layout
+
+```text
+src/pyife/
+  panel.py               PanelData: long-format table, codes, dense views
+  projection.py          one projection kernel: within transform, Bai's Z, bias terms
+  results.py             IFEResults, with statsmodels names
+  covariance.py          every cov_type, from an estimator's scores and bread
+  resampling.py          unit bootstrap and split-panel jackknife
+  selection.py           select_n_factors: choosing R
+  factors.py             factor standard errors, varimax, observed-factor R²
+  plotting.py            diagnostic plots (optional, needs matplotlib)
+  exceptions.py          ConvergenceWarning
+  linear/
+    estimator.py         LinearIFE (settings, plumbing) and Bai's Z
+    solver.py            least squares on arrays: Bai's iteration, alternating regressions
+    bias.py              analytic bias corrections on arrays
+tests/                   unit tests with known answers
+benchmarks/              Monte Carlo against the truth and R
+docs/                    api.md (what to call), linear_ife.md (method), example notebook
+```
+
 ## Code conventions
 
 - **Docstrings:** numpy style, checked by ruff (`D` rules). Every public
   module, class, function, and property has one. Types go in annotations,
   not in the docstring. Use `Parameters`, `Returns`, and `Raises` where they
   say something; one line is fine for simple members.
-- **Math names:** follow [docs/notation.md](docs/notation.md). `X`, `F`,
-  `Λ`-style names are fine where they match the paper.
+- **Math names:** follow the symbol table in
+  [docs/linear_ife.md](docs/linear_ife.md#1-model). `X`, `F`, `Λ`-style
+  names are fine where they match the paper.
 - **Dataclasses:** use them for plain records of values with no invariants
   (`PanelSpec`, `IFEResults`, `LSFit`, `Projection`). Use `frozen=True`
   for configuration. Use a regular class when the constructor computes
@@ -42,10 +65,12 @@ Adding another runtime dependency needs a reason in the pull request.
   `scores_and_bread(results)`, and the bootstrap and jackknife refit copies
   made with `dataclasses.replace`, so a new estimator gets every `cov_type`
   and both resampling methods for free.
-- **Planned features** appear only in the status table in `docs/README.md`.
+- **Planned features** appear only in the status table in `README.md`.
   Do not add stub classes, options, or columns for them; add the code when
   the feature is built.
-- **Docs:** a method is documented in `docs/` once it is implemented: model,
-  pseudocode that matches the code, references to paper sections and
-  equations, and how it is validated. Math uses GitHub syntax (`$...$` and
-  `$$...$$`).
+- **Docs:** `docs/api.md` says what to call; `docs/linear_ife.md` says how
+  it works, in a fixed order (model, estimation, standard errors, bias,
+  choosing R), with pseudocode that matches the code, a link to the function
+  it describes, and the paper's section or equation. Cite published papers
+  in the references list; do not link to local PDFs. Math uses GitHub syntax
+  (`$...$` and `$$...$$`).

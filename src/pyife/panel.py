@@ -1,6 +1,6 @@
 """Long-format ``(i, t)`` panel container.
 
-Notation follows ``docs/notation.md``: units ``i = 1, …, N``, periods
+Notation follows ``docs/linear_ife.md`` §1: units ``i = 1, …, N``, periods
 ``t = 1, …, T``, outcome ``Y_it``, covariates ``X_it``, and optional
 observation weights. The class holds the table, integer codes, and dense
 views. The math it offers (:meth:`PanelData.demean`) lives in

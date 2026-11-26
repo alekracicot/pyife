@@ -1,6 +1,6 @@
 # API
 
-What you can call today. Everything here is implemented.
+What you can call. How each part works, with references: [linear_ife.md](linear_ife.md).
 
 ```python
 import numpy as np
@@ -49,11 +49,11 @@ Intercept:       0.0840
 R-squared:       0.9238
 Factor shares:   0.435, 0.268
 Covariance:      cluster (groups=firm)
-Converged:       True (25 iter)
+Converged:       True (21 iter)
 ------------------------------------------------------------
                        coef    std err          z      P>|z|
-              x1     0.9941     0.0232    42.8531     0.0000
-              x2    -0.5296     0.0244   -21.6767     0.0000
+              x1     0.9941     0.0232    42.9089     0.0000
+              x2    -0.5296     0.0244   -21.7049     0.0000
 ============================================================
 ```
 
@@ -85,8 +85,6 @@ PanelData(
 | `subset(rows)` | Panel of selected rows (mask or positions); codes are rebuilt |
 | `with_frame(frame)` | Panel of another table with the same column roles |
 
-Two-way demeaning is exact on a balanced panel. On an unbalanced panel it
-alternates unit and time means until they converge.
 
 ## `LinearIFE`
 
@@ -102,8 +100,8 @@ LinearIFE(
     bias_correction=None,      # None | "analytic" | "dynamic" | "jackknife"
     bias_lags=0,               # serial correlation lags in the analytic correction
     start="best",              # "best" | "ols" | "zero" | array: starting β
-    max_iter=1000,             # sweeps (docs/linear_ife.md §3)
-    tol=1e-8,                  # on max |Δβ| and |Δ fitted| per sweep
+    max_iter=1000,             # most solver sweeps
+    tol=1e-8,                  # stop when a sweep moves β and the fit by less
     random_state=None,         # default bootstrap seed
 )
 ```
@@ -114,15 +112,17 @@ The model is a frozen dataclass of settings. Use
 - `fit(panel) -> IFEResults`. The model itself does not change. A panel with
   a weight column gives weighted least squares. Hitting `max_iter` emits
   `pyife.ConvergenceWarning`. A covariate that is collinear with the others,
-  or constant within the additive effects, raises `ValueError`.
+  or constant within the additive effects, raises `ValueError`. The solvers:
+  [method §2](linear_ife.md#2-estimation).
 - `scores_and_bread(results)` returns the per-observation scores and the
   bread that every covariance is built from.
 - `df_resid(panel)` counts the residual degrees of freedom.
 
 `cov_type` and `cov_kwds` follow statsmodels. `groups` names one or two
 columns of the panel's table (default: the unit column). Every covariance
-uses Bai's full $Z$ and the IFE degrees of freedom; see
-[linear_ife.md](linear_ife.md#42-covariance).
+uses Bai's $Z$ and the IFE degrees of freedom:
+[method §3](linear_ife.md#3-standard-errors). Bias corrections:
+[method §4](linear_ife.md#4-bias-correction).
 
 ## `IFEResults`
 
@@ -170,22 +170,22 @@ choice.selected   # {"IC1": 2, "IC2": 2, "IC3": 2, "ER": 2, "GR": 2}
 print(choice.summary())
 ```
 
-Fits `LinearIFE` for `r = 0 .. r_max`. Bai & Ng (2002) IC1–IC3 are
-minimized; Ahn & Horenstein (2013) ER and GR are maximized; with
-`cv_folds`, the out-of-sample error on held-out cells (`CV`) is minimized. IC2 and ER are
-the usual defaults. See [linear_ife.md](linear_ife.md#45-choosing-r).
+Fits `LinearIFE` for `r = 0 .. r_max` and scores each `r`:
+[method §5](linear_ife.md#5-choosing-r). IC2 and ER are the usual defaults.
 
 ## Factor diagnostics
 
 ```python
 from pyife import factor_standard_errors, observed_factor_r2, varimax
 
-factor_se, loading_se = factor_standard_errors(fit)  # Bai (2003) bands, labeled like the frames
+factor_se, loading_se = factor_standard_errors(fit)  # pointwise bands, labeled like the frames
 loadings, factors = varimax(fit)  # rotated; Λ F' unchanged
 r2 = observed_factor_r2(fit, macro)  # macro: DataFrame indexed by period
 r2.observed  # R² of each observed series on the factors (rotation invariant)
 r2.factors  # R² of each factor on the observed series
 ```
+
+Details: [method §6](linear_ife.md#6-factor-diagnostics).
 
 ## `pyife.plotting`
 
