@@ -3,8 +3,8 @@
 The report answers three questions, in this order:
 
 1. **pyife against R.** Each pyife estimator next to its R reference on the
-   same draws: which is more accurate (RMSE), which is faster (median fit),
-   which converges more often, and how far apart the estimates are.
+   same draws, each scored against the true β: mean estimate, RMSE,
+   coverage of its own 95% interval, median fit time, and non-convergence.
 2. **Failures and non-convergence.** Every estimator, pyife or R, that
    failed on a draw or stopped at ``max_iter``.
 3. **Statistical flags.** Where a pyife estimator is biased, covers badly,
@@ -39,6 +39,7 @@ KNOBS = (
     "hetero_time",
     "ar1",
     "cell_hetero",
+    "factor_mean",
     "lag_y",
     "missing_on_shock",
 )
@@ -86,6 +87,8 @@ def summarize(results: pd.DataFrame) -> pd.DataFrame:
                 "message": failed["message"].iloc[0] if len(failed) else "",
                 "not_converged": float(1 - ok["converged"].mean()) if len(ok) else np.nan,
                 "mean_iter": float(ok["n_iter"].mean()) if len(ok) else np.nan,
+                "beta_true": float(group["beta_true"].iloc[0]),
+                "mean": float(ok["beta_hat"].mean()) if len(ok) else np.nan,
                 "bias": float(np.mean(error)) if error.size else np.nan,
                 "rmse": float(np.sqrt(np.mean(error**2))) if error.size else np.nan,
                 "sd": sd,
@@ -97,10 +100,14 @@ def summarize(results: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame.from_records(records)
 
 
-def head_to_head(results: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
-    """One row per design, coefficient, and pyife–R pair, with plain verdicts."""
+def head_to_head(summary: pd.DataFrame) -> pd.DataFrame:
+    """One row per design, coefficient, and pyife–R pair, scored against the true β.
+
+    Both estimators fit the same draws. Each is judged by its own error
+    against the truth (mean estimate, RMSE, coverage of its own 95%
+    interval), not by how close it is to the other.
+    """
     by_key = summary.set_index(["design", "estimator", "coef"])
-    ok = results[results["beta_hat"].notna()]
     rows = []
     for mine, theirs in PAIRS:
         for (design, coef), group in summary.groupby(["design", "coef"], sort=False):
@@ -112,12 +119,14 @@ def head_to_head(results: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
                     "design": design,
                     "coef": coef,
                     "pair": f"{mine} vs {theirs}",
+                    "true β": f"{a['beta_true']:g}",
+                    "mean β̂": f"{_number(a['mean'], 4)} vs {_number(b['mean'], 4)}",
                     "rmse": f"{_number(a['rmse'], 4)} vs {_number(b['rmse'], 4)}",
                     "accuracy": _accuracy(a["rmse"], b["rmse"]),
+                    "coverage": f"{_number(a['coverage'], 2)} vs {_number(b['coverage'], 2)}",
                     "ms": f"{_number(a['median_ms'], 0)} vs {_number(b['median_ms'], 0)}",
                     "speed": _speed(a["median_ms"], b["median_ms"]),
                     "not converged": f"{_share(a)} vs {_share(b)}",
-                    "max Δβ / SD": _gap(ok, design, coef, mine, theirs, b["sd"]),
                 }
             )
     return pd.DataFrame(rows)
@@ -145,14 +154,6 @@ def _share(row: pd.Series) -> str:
     """Share of draws that failed or did not converge."""
     bad = row["failed"] + np.nan_to_num(row["not_converged"]) * (row["reps"] - row["failed"])
     return f"{bad / row['reps']:.0%}"
-
-
-def _gap(ok: pd.DataFrame, design: str, coef: str, mine: str, theirs: str, sd: float) -> str:
-    """Largest |β̂_pyife − β̂_R| over draws, as a share of R's sampling SD."""
-    rows = ok[(ok["design"] == design) & (ok["coef"] == coef)]
-    pivot = rows.pivot(index="rep", columns="estimator", values="beta_hat")
-    gap = float((pivot[mine] - pivot[theirs]).abs().max()) / sd
-    return "<0.001" if gap < 1e-3 else _number(gap, 3)
 
 
 def verdict_counts(table: pd.DataFrame) -> str:
@@ -222,9 +223,10 @@ def build_report(
     estimators = [name for name in DISPLAY_ORDER if name in meta["estimators"]]
     points = [name for name in estimators if name not in SHARES_BETA]
     versions = ", ".join(f"{name} {version}" for name, version in meta["versions"].items())
-    versus = head_to_head(results, summary)
+    versus = head_to_head(summary)
     bad, weak = problems(summary), flags(summary)
     with_se = summary[summary["se_over_sd"].notna()]
+    text = ("design", "coef", "pair", "true β", "accuracy", "speed")
     sections = [
         (
             "Run",
@@ -239,13 +241,13 @@ def build_report(
             if versus.empty
             else verdict_counts(versus)
             + "\n\n"
-            + markdown_table(versus, ("design", "coef", "pair", "accuracy", "speed"))
-            + f"\n\nSame draws for both. Accuracy: RMSE of β̂, a tie within {SAME_RMSE:.0%}. "
-            f"Speed: median fit, faster when {SPEED_RATIO:g}× quicker and {SAME_MS:g} ms apart. "
-            "Not converged: share of draws that failed or stopped at max_iter. "
-            "max Δβ / SD: largest gap between the two estimates over draws, as a share "
-            "of R's sampling SD. linear_ife_bc and xtife_bc use different bias formulas "
-            "(Bai's Z against M_F X), so they agree closely but not exactly.",
+            + markdown_table(versus, text)
+            + "\n\nSame draws for both; each is scored against the true β. Mean β̂: "
+            f"average estimate. Accuracy: RMSE against the truth, a tie within {SAME_RMSE:.0%}. "
+            "Coverage: share of draws whose own 95% interval holds the true β (0.95 is "
+            f"right). Speed: median fit, faster when {SPEED_RATIO:g}× quicker and "
+            f"{SAME_MS:g} ms apart. Not converged: share of draws that failed or stopped "
+            "at max_iter.",
         ),
         (
             "Failures and non-convergence",

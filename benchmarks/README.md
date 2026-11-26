@@ -17,9 +17,9 @@ Every run writes one file, `benchmarks/output/report.md` (`--out` to move
 it), and prints its first three sections:
 
 1. **pyife against R**: each pyife estimator next to its R reference on the
-   same draws, with RMSE, median time, non-convergence, and the largest gap
-   between the estimates, and a plain verdict (pyife, tie, or R) for
-   accuracy and speed.
+   same draws, each scored against the true β (mean estimate, RMSE, coverage
+   of its own 95% interval), with median time, non-convergence, and a plain
+   verdict (pyife, tie, or R) for accuracy and speed.
 2. **Failures and non-convergence**: every estimator, pyife or R, that
    failed on a draw or stopped at `--max-iter`.
 3. **Statistical flags**: where a pyife estimator is biased, covers badly,
@@ -32,7 +32,7 @@ in `extras.py`; 0 skips them.
 
 | Suite | Designs |
 |-------|---------|
-| `standard` | Default. One design per thing that can go wrong: 12 designs |
+| `standard` | Default. One design per thing that can go wrong: 14 designs |
 | `smoke` | `baseline`, `twoway_fe`, `miss20_twoway` |
 | `core` | The 16 point-estimate designs, `baseline` to `miss20_twoway` |
 | `inference` | `baseline` and the six designs for bias corrections and standard errors |

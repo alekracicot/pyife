@@ -2,7 +2,7 @@
 
 One draw follows
 
-    lambda_i ~ N(0, I_R),   f_t ~ N(0, I_R)
+    lambda_i ~ N(m, I_R),   f_t ~ N(m, I_R),   m = factor_mean
     e_it ~ N(0, I_K),       v_it ~ N(0, 1)
 
     X_it = x_loading * (lambda_i' f_t)
@@ -34,7 +34,12 @@ loads on ``f_t``, and the noise variance rises with ``lambda_i1``.
 ``ar1`` makes ``X`` and the noise serially correlated, so standard errors
 must cluster by unit.
 
-Three knobs target the newer features:
+Four knobs target the newer features:
+
+- ``factor_mean``: shifts every loading and factor by ``m``, so ``lambda_i' f_t``
+  has mean about ``R m²``. Removing the grand mean of ``Y`` then raises the
+  rank of the interactive term, so only an estimator that fits the level
+  beside the factors is least squares for the model.
 
 - ``cell_hetero``: each cell's noise is scaled by ``h_it = exp(cell_hetero ·
   z_it / 2)`` with ``z_it ~ N(0, 1)``, and the panel carries the precision
@@ -121,6 +126,7 @@ class LinearIFEDGP:
     hetero_time: float = 0.0
     ar1: float = 0.0
     cell_hetero: float = 0.0
+    factor_mean: float = 0.0
     lag_y: float = 0.0
     missing_on_shock: float = 0.0
     additive_unit_fe: bool = False
@@ -154,8 +160,8 @@ class LinearIFEDGP:
         beta = np.asarray(self.beta, dtype=float)
         k = beta.size
 
-        loadings = rng.normal(size=(self.n, self.r))
-        factors = rng.normal(size=(self.t, self.r))
+        loadings = rng.normal(size=(self.n, self.r)) + self.factor_mean
+        factors = rng.normal(size=(self.t, self.r)) + self.factor_mean
         interactive = loadings @ factors.T
 
         unit_fe = rng.normal(size=self.n) if self.additive_unit_fe else np.zeros(self.n)

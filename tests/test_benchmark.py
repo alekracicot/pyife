@@ -170,7 +170,7 @@ def test_suites_name_known_designs() -> None:
     for members in SUITES.values():
         assert set(members) <= set(DESIGNS)
     assert len(SUITES["core"]) == 16
-    assert len(SUITES["standard"]) == 12
+    assert len(SUITES["standard"]) == 14
     assert SUITES["all"] == tuple(DESIGNS)
     assert set(SUITES["core"]) | set(SUITES["inference"]) | set(SUITES["features"]) == set(DESIGNS)
     assert {"baseline", "hetero_unit", "hetero_time", "ar1"} <= set(SUITES["inference"])
@@ -210,8 +210,10 @@ def test_head_to_head_names_the_winner() -> None:
             )
     results = pd.DataFrame(rows)
     summary = summarize(results)
-    row = head_to_head(results, summary).iloc[0]
+    row = head_to_head(summary).iloc[0]
+    assert (row["true β"], row["mean β̂"]) == ("1", "1.0000 vs 1.0000")
     assert row["rmse"] == "0.1000 vs 0.2000"
+    assert row["coverage"] == "1.00 vs 0.00"  # ±0.2 errors, SE 0.1: ±0.196 misses
     assert row["accuracy"] == "**pyife**"
     assert row["speed"] == "**pyife 5×**"
     assert row["not converged"] == "0% vs 25%"

@@ -5,7 +5,7 @@ Every design changes one or two things relative to ``baseline``: a balanced
 that loads on the factor (``x_loading = 1``), so ignoring the factors biases
 ``beta``.
 
-``standard``, the default run, picks 12 designs across the groups, one per
+``standard``, the default run, picks 14 designs across the groups, one per
 thing that can go wrong.
 ``core`` holds the designs for point estimates. ``inference`` adds designs
 for the bias corrections and standard errors: heteroskedastic noise that
@@ -121,6 +121,17 @@ _FEATURES = (
         missing_rate=0.2,
         missing_on_shock=1.0,
     ),
+    _design(
+        "level",
+        "λ and f centered at 1, so λ'f has mean 1: demeaning first is not least squares",
+        factor_mean=1.0,
+    ),
+    _design(
+        "level_miss20",
+        "As level, with 20% missing cells",
+        factor_mean=1.0,
+        missing_rate=0.2,
+    ),
 )
 
 DESIGNS: dict[str, Design] = {design.name: design for design in (*_CORE, *_INFERENCE, *_FEATURES)}
@@ -140,6 +151,8 @@ SUITES: dict[str, tuple[str, ...]] = {
         "weighted_miss20",
         "dynamic",
         "mnar",
+        "level",
+        "level_miss20",
     ),
     "smoke": ("baseline", "twoway_fe", "miss20_twoway"),
     "core": tuple(design.name for design in _CORE),
