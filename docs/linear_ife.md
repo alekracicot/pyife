@@ -271,14 +271,15 @@ the projection on the sum of the subspaces.
 ### 4.2 Covariance
 
 Every type is $B\,\Omega\,B$ with $B = (Z'Z)^{-1}$ (Bai Thm. 2–4). The middle
-$\Omega$ comes from `statsmodels.stats.sandwich_covariance`; the scale uses
-the IFE degrees of freedom
+$\Omega$ is computed in `covariance.py` (`cluster_meat`, `newey_west_meat`,
+which match `statsmodels.stats.sandwich_covariance`); the scale uses the IFE
+degrees of freedom
 
 $$
 \mathrm{df} = n_{\text{obs}} - K - R(N+T-R) - \mathbb{1}_{\mu} - (N-1-R)\,\mathbb{1}_{\text{unit}} - (T-1-R)\,\mathbb{1}_{\text{time}},
 $$
 
-because statsmodels' own corrections assume only $K$ parameters. The count
+because the usual corrections assume only $K$ parameters. The count
 is the dimension of $\mathcal{T}$ in 4.1. Unit effects take the mean of each
 factor ($\iota'F = 0$) and time effects the mean of each loading
 ($\iota'\Lambda = 0$), so each gives $R$ parameters back. On a balanced panel
@@ -391,8 +392,11 @@ $R$: over-specifying $R$ leaves $\hat\beta$'s limit distribution unchanged
 
 ### 4.6 Tests and prediction
 
-`t_test`, `wald_test`, and `f_test` take `"x1 = x2, x3 = 0.5"`, a matrix $R$,
-or $(R, q)$, and return statsmodels' `ContrastResults`. They use whatever
+`t_test`, `wald_test`, and `f_test` take a matrix $R$ or a pair $(R, q)$. $R$
+may be a DataFrame with coefficient names as columns, so
+`pd.DataFrame([{"x1": 1, "x2": -1}])` tests $\beta_1 = \beta_2$. `t_test`
+returns a table (estimate, std_err, z, p_value); the joint tests return a
+`JointTest` (statistic, pvalue, df_num, df_denom). They use whatever
 `cov_type` the result holds. The F test divides the Wald statistic by the
 number of restrictions $J$ and uses $(J, \mathrm{df})$ degrees of freedom.
 
@@ -464,7 +468,9 @@ Only the intercept row changes $\beta$ at the fixed point.
 - `tests/test_covariance.py`:
   1. $R = 0$: `nonrobust`, `HC0`, `HC1`, `cluster` (unit, another column,
      two-way), and `hac-panel` equal statsmodels' OLS covariances exactly.
-  2. `hac-groupsum` equals Driscoll–Kraay written out by hand.
+  2. `hac-groupsum` equals Driscoll–Kraay written out by hand, and the cluster
+     and Newey–West meats equal statsmodels' `S_crosssection`, `S_hac_simple`,
+     and `S_nw_panel`.
   3. The bootstrap is reproducible and close to clustering by unit at $R = 0$.
   4. Shuffling the rows of an unbalanced panel leaves `cluster`, `hac-panel`,
      and `hac-groupsum` unchanged.

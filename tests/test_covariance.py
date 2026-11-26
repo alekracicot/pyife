@@ -140,3 +140,20 @@ def test_df_resid_counts_the_space_z_is_projected_off(unit: bool, time: bool) ->
     assert model.df_resid(panel) == np.linalg.matrix_rank(kept, tol=1e-6) - panel.n_covariates
     if unit and time:
         assert model.df_resid(panel) == (7 - 1 - 2) * (6 - 1 - 2) - 1
+
+
+def test_meats_match_statsmodels() -> None:
+    from statsmodels.stats import sandwich_covariance as sw
+
+    from pyife.covariance import cluster_meat, newey_west_meat
+
+    rng = np.random.default_rng(4)
+    scores = rng.normal(size=(30, 3))
+    codes = np.repeat(np.arange(6), 5)
+    np.testing.assert_allclose(cluster_meat(scores, codes), sw.S_crosssection(scores, codes))
+    np.testing.assert_allclose(newey_west_meat(scores, 3), sw.S_hac_simple(scores, 3))
+    spans = [(5 * g, 5 * g + 5) for g in range(6)]
+    np.testing.assert_allclose(
+        newey_west_meat(scores, 2, groups=codes),
+        sw.S_nw_panel(scores, sw.weights_bartlett(2), spans),
+    )

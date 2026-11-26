@@ -136,7 +136,8 @@ Names follow statsmodels. Coefficient output is labeled by covariate.
 | `conf_int(alpha=0.05)` | DataFrame | `lower`, `upper` per coefficient |
 | `tidy(alpha=0.05)` | DataFrame | `estimate`, `std_err`, `z`, `p_value`, `ci_lower`, `ci_upper` |
 | `get_robustcov_results(cov_type, **cov_kwds)` | IFEResults | Same fit, another covariance |
-| `t_test(r)`, `wald_test(r)`, `f_test(r)` | statsmodels `ContrastResults` | `r` is `"x1 = x2, x3 = 0"`, a matrix `R`, or `(R, q)` |
+| `t_test(r)` | DataFrame | `estimate`, `std_err`, `z`, `p_value` per restriction. `r` is `R` or `(R, q)`; `R` may be a DataFrame with coefficient names as columns |
+| `wald_test(r)`, `f_test(r)` | `JointTest` | `statistic`, `pvalue`, `df_num`, `df_denom` |
 | `predict(data=None)` | Series | $\hat\mu + \hat\alpha_i + \hat\gamma_t + \hat\lambda_i'\hat f_t + X'\hat\beta$ for any cell of known unit and period |
 | `cov_type`, `cov_kwds`, `bias_correction` | | What was computed |
 | `resid`, `fittedvalues` | `(n_obs,)` | On the observed rows, in panel row order |

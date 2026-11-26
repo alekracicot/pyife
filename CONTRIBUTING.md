@@ -9,7 +9,7 @@ uv run ruff check .
 uv run ruff format .
 ```
 
-Dependencies live in `pyproject.toml`. Runtime: numpy, scipy, pandas, statsmodels, patsy. Dev
+Dependencies live in `pyproject.toml`. Runtime: numpy, scipy, pandas. Dev
 tools are in the `dev` dependency group, which `uv sync` installs. Do not add
 `requirements*.txt` files.
 
@@ -17,11 +17,8 @@ tools are in the `dev` dependency group, which `uv sync` installs. Do not add
 
 - **numpy** for all numerics inside solvers.
 - **scipy** for what numpy lacks; today only distributions (`scipy.stats`).
-- **statsmodels** for the middle of every sandwich covariance
-  (`statsmodels.stats.sandwich_covariance`, given scores and a bread). Import
-  it inside functions: it takes about a second to load. **patsy**, which
-  statsmodels already needs, parses string constraints in `t_test` and
-  `wald_test`.
+- **statsmodels** is a dev dependency only: tests check our covariances
+  and contrasts against it.
 - **pandas** only at the edges: reading the user's table in `PanelData` and
   returning labeled output. Solvers take and return numpy arrays.
 

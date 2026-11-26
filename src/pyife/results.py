@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
@@ -22,10 +22,21 @@ from scipy import stats
 from pyife.covariance import cov_params
 from pyife.panel import PanelData
 
-if TYPE_CHECKING:
-    from statsmodels.stats.contrast import ContrastResults
+Constraint = np.ndarray | pd.DataFrame | tuple[np.ndarray | pd.DataFrame, np.ndarray]
 
-Constraint = str | np.ndarray | tuple[np.ndarray, np.ndarray]
+
+@dataclass(frozen=True)
+class JointTest:
+    """A joint test of ``Rβ = q`` from :meth:`IFEResults.wald_test` or ``f_test``.
+
+    ``statistic`` is chi-squared on ``df_num`` (Wald) or F on
+    ``(df_num, df_denom)``; ``df_denom`` is None for the Wald test.
+    """
+
+    statistic: float
+    pvalue: float
+    df_num: int
+    df_denom: int | None = None
 
 
 class Estimator(Protocol):
@@ -176,52 +187,53 @@ class IFEResults:
     # ------------------------------------------------------------------
     # Hypothesis tests
     # ------------------------------------------------------------------
-    def t_test(self, r_matrix: Constraint) -> ContrastResults:
-        """Test each linear restriction ``Rβ = q`` with a normal z, as in statsmodels.
+    def t_test(self, r_matrix: Constraint) -> pd.DataFrame:
+        """Test each linear restriction ``Rβ = q`` with a normal z.
 
-        ``r_matrix`` is a string such as ``"x1 = x2, x3 = 0.5"``, a matrix
-        ``R`` (then ``q = 0``), or a pair ``(R, q)``.
+        ``r_matrix`` is a matrix ``R`` (then ``q = 0``) or a pair ``(R, q)``.
+        ``R`` may be a DataFrame whose columns are coefficient names, such as
+        ``pd.DataFrame([{"x1": 1, "x2": -1}])`` for ``x1 = x2``; missing
+        names count as zero.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per restriction: ``estimate`` (``Rβ̂``), ``std_err``,
+            ``z`` (``(Rβ̂ - q) / std_err``), and ``p_value``.
         """
-        from statsmodels.stats.contrast import ContrastResults
-
         r, q = self._constraints(r_matrix)
-        effect = r @ self.params.to_numpy()
-        sd = np.sqrt(np.diag(r @ self._cov_or_raise() @ r.T))
-        return ContrastResults(
-            effect=effect, sd=sd, statistic=(effect - q) / sd, distribution="norm"
+        estimate = r @ self.params.to_numpy()
+        std_err = np.sqrt(np.diag(r @ self._cov_or_raise() @ r.T))
+        z = (estimate - q) / std_err
+        return pd.DataFrame(
+            {"estimate": estimate, "std_err": std_err, "z": z, "p_value": 2 * stats.norm.sf(abs(z))}
         )
 
-    def wald_test(self, r_matrix: Constraint) -> ContrastResults:
+    def wald_test(self, r_matrix: Constraint) -> JointTest:
         """Joint chi-squared test of ``Rβ = q``; same ``r_matrix`` forms as :meth:`t_test`."""
-        from statsmodels.stats.contrast import ContrastResults
-
         r, q = self._constraints(r_matrix)
         gap = r @ self.params.to_numpy() - q
         statistic = float(gap @ np.linalg.solve(r @ self._cov_or_raise() @ r.T, gap))
-        return ContrastResults(statistic=statistic, df_denom=len(q), distribution="chi2")
+        return JointTest(statistic, float(stats.chi2.sf(statistic, len(q))), len(q))
 
-    def f_test(self, r_matrix: Constraint) -> ContrastResults:
+    def f_test(self, r_matrix: Constraint) -> JointTest:
         """Joint F test of ``Rβ = q``: the Wald statistic over ``J`` on ``(J, df_resid)``."""
-        from statsmodels.stats.contrast import ContrastResults
-
         wald = self.wald_test(r_matrix)
-        n_restrictions = int(wald.df_denom)
-        return ContrastResults(
-            F=wald.statistic / n_restrictions, df_num=n_restrictions, df_denom=self.df_resid
-        )
+        statistic = wald.statistic / wald.df_num
+        pvalue = float(stats.f.sf(statistic, wald.df_num, self.df_resid))
+        return JointTest(statistic, pvalue, wald.df_num, self.df_resid)
 
     def _constraints(self, r_matrix: Constraint) -> tuple[np.ndarray, np.ndarray]:
-        """``(R, q)`` from a constraint string, a matrix, or a pair."""
-        if isinstance(r_matrix, str):
-            from patsy import DesignInfo
-
-            constraint = DesignInfo(list(self.params.index)).linear_constraint(r_matrix)
-            return constraint.coefs, constraint.constants.ravel()
-        if isinstance(r_matrix, tuple):
-            r, q = r_matrix
-            return np.atleast_2d(np.asarray(r, float)), np.atleast_1d(np.asarray(q, float))
-        r = np.atleast_2d(np.asarray(r_matrix, float))
-        return r, np.zeros(r.shape[0])
+        """``(R, q)`` from a matrix or a pair; DataFrame columns are matched by name."""
+        r, q = r_matrix if isinstance(r_matrix, tuple) else (r_matrix, None)
+        if isinstance(r, pd.DataFrame):
+            unknown = set(r.columns) - set(self.params.index)
+            if unknown:
+                raise KeyError(f"Not coefficients of this fit: {sorted(unknown)}")
+            r = r.reindex(columns=self.params.index).fillna(0.0)
+        r = np.atleast_2d(np.asarray(r, dtype=float))
+        q = np.zeros(r.shape[0]) if q is None else np.atleast_1d(np.asarray(q, dtype=float))
+        return r, q
 
     def _cov_or_raise(self) -> np.ndarray:
         if self.cov is None:
