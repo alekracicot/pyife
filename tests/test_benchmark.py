@@ -17,7 +17,7 @@ sys.path.insert(0, str(BENCHMARKS))
 from benchmark import DEFAULT_ESTIMATORS, applies, run, run_tasks
 from designs import DESIGNS, SUITES, Design
 from dgp import LinearIFEDGP, _observed_mask
-from report import markdown_table, summarize
+from report import head_to_head, markdown_table, problems, summarize
 
 
 def test_dgp_matches_the_linear_ife_equation() -> None:
@@ -188,6 +188,36 @@ def test_markdown_table_pads_and_aligns() -> None:
     assert lines[3] == "| long   | 10.0 |"
 
 
+def test_head_to_head_names_the_winner() -> None:
+    rows = []
+    for rep in range(4):
+        error = 0.1 if rep % 2 else -0.1
+        for estimator, scale, seconds in (("linear_ife", 1.0, 0.01), ("xtife", 2.0, 0.05)):
+            rows.append(
+                {
+                    "design": "d",
+                    "rep": rep,
+                    "estimator": estimator,
+                    "coef": "x1",
+                    "beta_true": 1.0,
+                    "beta_hat": 1.0 + scale * error,
+                    "se": 0.1,
+                    "converged": not (estimator == "xtife" and rep == 0),
+                    "n_iter": 10,
+                    "seconds": seconds,
+                    "message": "",
+                }
+            )
+    results = pd.DataFrame(rows)
+    summary = summarize(results)
+    row = head_to_head(results, summary).iloc[0]
+    assert row["rmse"] == "0.1000 vs 0.2000"
+    assert row["accuracy"] == "**pyife**"
+    assert row["speed"] == "**pyife 5×**"
+    assert row["not converged"] == "0% vs 25%"
+    assert problems(summary)["estimator"].tolist() == ["xtife"]
+
+
 def _small(name: str, **changes: object) -> LinearIFEDGP:
     settings = {"n": 12, "t": 10, "r": 1, "beta": (1.0,), **changes}
     return LinearIFEDGP(name=name, **settings)
@@ -207,7 +237,8 @@ def test_run_writes_one_report(tmp_path: Path) -> None:
     assert results["se"].notna().all()
     assert [path.name for path in tmp_path.iterdir()] == ["report.md"]
     report = out.read_text()
-    assert "## Flags" in report
+    assert "## pyife against R\n\nNo R reference ran." in report
+    assert "## Failures and non-convergence\n\nNone" in report
     assert "## Coverage of the 95% interval" in report
     assert "small_k2 · x2" in report
     assert "4 replications per design" in report
@@ -223,8 +254,7 @@ def test_fits_that_hit_max_iter_are_kept_and_counted(tmp_path: Path) -> None:
     assert summary["not_converged"].tolist() == [1.0]
     assert summary["failed"].tolist() == [0]
     report = out.read_text()
-    assert "## Not converged in 1 iterations" in report
-    assert "not converged 100%" in report
+    assert "| small_slow | linear_ife |    0/3 |          100% |" in report
 
 
 def test_estimators_run_only_where_they_apply() -> None:
@@ -263,7 +293,6 @@ def test_run_with_the_inference_estimators(tmp_path: Path) -> None:
         np.testing.assert_array_equal(wide[name], wide["linear_ife"])
     for name in ("linear_ife_bc", "linear_ife_jk"):
         assert not np.allclose(wide[name], wide["linear_ife"])
-    assert "share β̂ with linear_ife" in out.read_text()
 
 
 def test_analytic_bias_correction_runs_on_missing_cells(tmp_path: Path) -> None:
