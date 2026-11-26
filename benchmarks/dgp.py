@@ -214,7 +214,7 @@ class LinearIFEDGP:
         if weights is not None:
             frame["w"] = weights[unit_index, time_index]
 
-        panel = PanelData.from_long(
+        panel = PanelData(
             frame,
             unit="i",
             time="t",

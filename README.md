@@ -39,7 +39,7 @@ uv run pytest
 ```python
 from pyife import LinearIFE, PanelData, select_n_factors
 
-panel = PanelData.from_long(df, unit="firm", time="year", outcome="y", covariates=["x1", "x2"])
+panel = PanelData(df, unit="firm", time="year", outcome="y", covariates=["x1", "x2"])
 choice = select_n_factors(panel, r_max=6)  # Bai–Ng and Ahn–Horenstein criteria
 fit = LinearIFE(
     n_factors=2,

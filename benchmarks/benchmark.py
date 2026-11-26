@@ -132,7 +132,8 @@ def fit_linear_ife(
     settings = dict(PYTHON_ESTIMATORS[name])
     panel = world.panel
     if settings.pop("unweighted", False) and panel.weights is not None:
-        panel = PanelData(panel.frame, dataclasses.replace(panel.spec, weights=None))
+        spec = dataclasses.replace(panel.spec, weights=None)
+        panel = PanelData(panel.frame, **dataclasses.asdict(spec))
     estimator = LinearIFE(
         n_factors=world.dgp.r,
         additive_unit_fe=world.dgp.additive_unit_fe,

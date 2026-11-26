@@ -8,19 +8,17 @@ from pyife.factors import (
     varimax,
 )
 from pyife.linear import LinearIFE
-from pyife.panel import DemeanInfo, PanelData, PanelSpec
+from pyife.panel import PanelData
 from pyife.results import IFEResults
 from pyife.selection import FactorSelection, select_n_factors
 
 __all__ = [
     "ConvergenceWarning",
-    "DemeanInfo",
     "FactorSelection",
     "IFEResults",
     "LinearIFE",
     "ObservedFactorR2",
     "PanelData",
-    "PanelSpec",
     "__version__",
     "factor_standard_errors",
     "observed_factor_r2",

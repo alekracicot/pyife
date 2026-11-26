@@ -31,9 +31,7 @@ def test_frames_carry_panel_labels() -> None:
         for i, route in enumerate(["LGW-AMS", "LTN-BCN", "BRS-GVA", "MAN-PMI"])
         for j, week in enumerate(pd.date_range("2026-01-05", periods=6, freq="W-MON"))
     ]
-    panel = PanelData.from_long(
-        pd.DataFrame(rows), unit="route", time="week", outcome="y", covariates=["x"]
-    )
+    panel = PanelData(pd.DataFrame(rows), unit="route", time="week", outcome="y", covariates=["x"])
     fit = LinearIFE(n_factors=2).fit(panel)
     factors, loadings = fit.factors_frame(), fit.loadings_frame()
     assert list(factors.columns) == ["f1", "f2"] and list(loadings.columns) == ["f1", "f2"]

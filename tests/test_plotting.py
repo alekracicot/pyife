@@ -43,9 +43,7 @@ def _panel(time_labels=None) -> PanelData:
         # u1 enters late, u2 has a gap in the middle.
         if not (i == 1 and t < 3) and not (i == 2 and t in (4, 5))
     ]
-    return PanelData.from_long(
-        pd.DataFrame(rows), unit="unit", time="year", outcome="y", covariates=["x"]
-    )
+    return PanelData(pd.DataFrame(rows), unit="unit", time="year", outcome="y", covariates=["x"])
 
 
 @pytest.fixture(scope="module")

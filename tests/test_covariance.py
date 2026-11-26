@@ -19,7 +19,7 @@ def _ols_panel() -> PanelData:
     noise = (rng.normal(size=(n, 1)) + rng.normal(size=(n, t))) * np.linspace(0.5, 2, n)[:, None]
     panel = panel_from_grid(covariates @ np.array([1.0, -0.5]) + noise, covariates)
     frame = panel.frame.assign(market=panel.frame["i"] % 4)
-    return PanelData(frame, panel.spec)
+    return panel.with_frame(frame)
 
 
 def _statsmodels(panel: PanelData, cov_type: str, **kwds: object) -> np.ndarray:
@@ -119,7 +119,7 @@ def test_bootstrap_runs_on_an_unbalanced_panel() -> None:
 def test_row_order_does_not_change_the_covariance(cov_type: str) -> None:
     panel, _ = ife_panel(12, n=15, t=10, missing=0.2)
     shuffled = panel.frame.sample(frac=1.0, random_state=0)
-    other = PanelData(shuffled.reset_index(drop=True), panel.spec)
+    other = panel.with_frame(shuffled.reset_index(drop=True))
     model = LinearIFE(1, cov_type=cov_type)
     np.testing.assert_allclose(model.fit(other).cov, model.fit(panel).cov, rtol=1e-6)
 

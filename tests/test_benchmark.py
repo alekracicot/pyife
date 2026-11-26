@@ -32,8 +32,8 @@ def test_dgp_matches_the_linear_ife_equation() -> None:
         additive_time_fe=True,
     )
     world = dgp.simulate(7)
-    y = world.panel.to_dense_outcome()
-    x = world.panel.to_dense_covariates()
+    y = world.panel.to_dense(world.panel.y)
+    x = world.panel.to_dense(world.panel.X)
     expected = (
         np.einsum("ntk,k->nt", x, world.beta)
         + world.unit_fe[:, None]
@@ -51,8 +51,8 @@ def test_missing_cells_keep_every_unit_and_time() -> None:
     dgp = LinearIFEDGP(n=8, t=6, r=1, beta=(1.0,), missing_rate=0.4)
     world = dgp.simulate(1)
     mask = world.panel.observation_mask()
-    y = world.panel.to_dense_outcome()
-    x = world.panel.to_dense_covariates()
+    y = world.panel.to_dense(world.panel.y)
+    x = world.panel.to_dense(world.panel.X)
     expected = (
         np.einsum("ntk,k->nt", x, world.beta)
         + world.unit_fe[:, None]
@@ -105,8 +105,8 @@ def _original_draw(dgp: LinearIFEDGP, seed: int) -> tuple[np.ndarray, np.ndarray
 def test_default_knobs_reproduce_the_original_draw(dgp: LinearIFEDGP) -> None:
     x, y = _original_draw(dgp, seed=11)
     world = dgp.simulate(11)
-    np.testing.assert_array_equal(world.panel.to_dense_covariates(), x)
-    np.testing.assert_array_equal(world.panel.to_dense_outcome(), y)
+    np.testing.assert_array_equal(world.panel.to_dense(world.panel.X), x)
+    np.testing.assert_array_equal(world.panel.to_dense(world.panel.y), y)
 
 
 def test_regressor_knobs_add_unit_and_time_terms() -> None:
@@ -114,7 +114,7 @@ def test_regressor_knobs_add_unit_and_time_terms() -> None:
     loaded = LinearIFEDGP(n=7, t=6, r=2, beta=(1.0, 2.0), x_unit_loading=2.0, x_time_loading=3.0)
     base, world = plain.simulate(5), loaded.simulate(5)
     extra = 2.0 * world.loadings.sum(axis=1)[:, None] + 3.0 * world.factors.sum(axis=1)[None, :]
-    difference = world.panel.to_dense_covariates() - base.panel.to_dense_covariates()
+    difference = world.panel.to_dense(world.panel.X) - base.panel.to_dense(base.panel.X)
     np.testing.assert_allclose(difference, np.repeat(extra[:, :, None], 2, axis=2))
     np.testing.assert_array_equal(world.epsilon, base.epsilon)
 
@@ -144,7 +144,7 @@ def test_hetero_time_variance_rises_with_the_first_factor() -> None:
 
 def test_ar1_noise_has_the_lag_one_autocorrelation_and_unit_variance() -> None:
     world = LinearIFEDGP(n=50, t=400, r=1, beta=(1.0,), x_loading=0.0, ar1=0.5).simulate(0)
-    eta = world.panel.to_dense_covariates()[:, :, 0]  # X is eta at x_loading = 0
+    eta = world.panel.to_dense(world.panel.X)[:, :, 0]  # X is eta at x_loading = 0
     for series in (world.epsilon, eta):
         lag = np.mean(series[:, 1:] * series[:, :-1]) / np.mean(series**2)
         assert lag == pytest.approx(0.5, abs=0.03)
@@ -315,7 +315,7 @@ def test_lag_y_adds_the_lagged_outcome() -> None:
     assert world.covariate_names == ("ylag", "x1")
     assert panel.n_times == 9 and panel.is_balanced
     np.testing.assert_allclose(world.beta, [0.5, 1.0])
-    y, ylag = panel.to_dense_outcome(), panel.to_dense_covariates()[:, :, 0]
+    y, ylag = panel.to_dense(panel.y), panel.to_dense(panel.X)[:, :, 0]
     np.testing.assert_allclose(ylag[:, 1:], y[:, :-1])
 
 

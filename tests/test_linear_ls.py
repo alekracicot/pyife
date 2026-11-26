@@ -71,7 +71,7 @@ def test_factor_normalization_and_rank_one_fit() -> None:
     pivot = int(np.argmax(np.abs(fit.factors[:, 0])))
     assert fit.factors[pivot, 0] > 0
 
-    left, singular, vt = np.linalg.svd(panel.to_dense_outcome(), full_matrices=False)
+    left, singular, vt = np.linalg.svd(panel.to_dense(panel.y), full_matrices=False)
     rank_one = np.outer(left[:, 0] * singular[0], vt[0])
     np.testing.assert_allclose(fit.loadings @ fit.factors.T, rank_one, atol=1e-8)
 

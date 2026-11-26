@@ -19,8 +19,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyife.panel import PanelData
-
 if TYPE_CHECKING:
     from pyife.results import IFEResults
 
@@ -49,7 +47,7 @@ def unit_bootstrap(results: IFEResults, *, reps: int, seed: int | None) -> np.nd
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             try:
-                draws.append(model.fit(PanelData(frame, panel.spec)).params.to_numpy())
+                draws.append(model.fit(panel.with_frame(frame)).params.to_numpy())
             except (ValueError, np.linalg.LinAlgError):
                 continue
     if len(draws) < reps:

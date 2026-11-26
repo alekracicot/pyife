@@ -34,7 +34,7 @@ def _two_factor_frame(seed: int, n: int = 50, t: int = 50, n_factors: int = 2) -
 
 
 def _panel(frame: pd.DataFrame) -> PanelData:
-    return PanelData.from_long(frame, unit="i", time="t", outcome="y", covariates=("x",))
+    return PanelData(frame, unit="i", time="t", outcome="y", covariates=("x",))
 
 
 @pytest.mark.parametrize("seed", range(5))
@@ -130,7 +130,7 @@ def test_cross_validation_selects_the_true_rank() -> None:
     y = x + interactive + rng.normal(size=(n, t))
     units, times = np.nonzero(rng.random((n, t)) > 0.1)
     frame = pd.DataFrame({"i": units, "t": times, "y": y[units, times], "x": x[units, times]})
-    panel = PanelData.from_long(frame, unit="i", time="t", outcome="y", covariates=["x"])
+    panel = PanelData(frame, unit="i", time="t", outcome="y", covariates=["x"])
     choice = select_n_factors(panel, r_max=3, cv_folds=4, random_state=0)
     assert choice.selected["CV"] == 2
     assert choice.table["CV"].notna().all()

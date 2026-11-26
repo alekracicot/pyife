@@ -25,7 +25,7 @@ df = pd.DataFrame(
     }
 ).sample(frac=0.9, random_state=0)  # 10% of firm-years missing
 
-panel = PanelData.from_long(df, unit="firm", time="year", outcome="y", covariates=["x1", "x2"])
+panel = PanelData(df, unit="firm", time="year", outcome="y", covariates=["x1", "x2"])
 fit = LinearIFE(
     n_factors=2,
     additive_unit_fe=True,
@@ -63,7 +63,7 @@ A long-format panel: one row per observed `(i, t)`. A missing row means the
 cell is not observed. A NaN in an observed row is an error.
 
 ```python
-PanelData.from_long(
+PanelData(
     data,                      # DataFrame or dict of columns
     *,
     unit, time, outcome,       # column names
@@ -80,15 +80,13 @@ PanelData.from_long(
 | `y`, `X`, `weights` | Long arrays in row order |
 | `unit_codes`, `time_codes` | Integer code of each row |
 | `observation_mask()` | Boolean $N \times T$ |
-| `to_dense(values, fill=nan)` | Scatter a long array to $N \times T$ or $N \times T \times K$ |
-| `to_dense_outcome()`, `to_dense_covariates()` | Dense views of `y` and `X` |
-| `demean(values, *, unit, time, intercept, weights, return_info)` | Within transform. Same type as the input (array, Series, DataFrame) |
-| `restore(demeaned, info)` | Inverse of `demean` |
+| `to_dense(values, fill=nan)` | Scatter a long array to $N \times T$ or $N \times T \times K$; `to_dense(panel.y)` is the outcome grid |
+| `demean(values, *, unit, time, intercept, weights)` | Within transform of a long array |
 | `subset(rows)` | Panel of selected rows (mask or positions); codes are rebuilt |
+| `with_frame(frame)` | Panel of another table with the same column roles |
 
-`demean` follows `linearmodels`' `PanelData.demean`. Two-way demeaning is
-exact on a balanced panel. On an unbalanced panel it alternates unit and time
-means until they converge.
+Two-way demeaning is exact on a balanced panel. On an unbalanced panel it
+alternates unit and time means until they converge.
 
 ## `LinearIFE`
 

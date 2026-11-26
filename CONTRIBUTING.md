@@ -36,7 +36,7 @@ Adding another runtime dependency needs a reason in the pull request.
 - **Math names:** follow [docs/notation.md](docs/notation.md). `X`, `F`,
   `Λ`-style names are fine where they match the paper.
 - **Dataclasses:** use them for plain records of values with no invariants
-  (`PanelSpec`, `DemeanInfo`, `IFEResults`, `LSFit`). Use `frozen=True`
+  (`PanelSpec`, `IFEResults`, `LSFit`, `Projection`). Use `frozen=True`
   for configuration. Use a regular class when the constructor computes
   derived state (`PanelData`).
 - **Estimators:** frozen dataclasses of settings, checked in

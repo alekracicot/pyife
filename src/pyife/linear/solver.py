@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from pyife.panel import PanelData
+from pyife.projection import project_out
 
 # Warm-started factor step: subspace steps until the basis moves less than
 # _SUBSPACE_TOL, else a full SVD. Near the fixed point one or two steps do.
@@ -639,11 +640,31 @@ def _additive_effects(
     time: bool,
     intercept: bool,
 ) -> tuple[float | None, np.ndarray | None, np.ndarray | None]:
-    """Intercept, α, and γ of ``Y - Xβ`` on the observed cells."""
+    """Intercept, α, and γ of ``Y - Xβ`` on the observed cells.
+
+    α and γ are centered with observation counts, so on a balanced panel
+    each sums to zero; the intercept carries the level.
+    """
     if not intercept:
         return None, None, None
-    fitted = panel.X @ beta
-    _, info = panel.demean(panel.y - fitted, unit=unit, time=time, intercept=True, return_info=True)
-    unit_fe = None if info.unit_effects is None else np.asarray(info.unit_effects, dtype=float)
-    time_fe = None if info.time_effects is None else np.asarray(info.time_effects, dtype=float)
-    return float(np.reshape(info.grand_mean, -1)[0]), unit_fe, time_fe
+    mask = panel.observation_mask()
+    fit = project_out(
+        panel.to_dense(panel.y - panel.X @ beta, fill=0.0)[:, :, None],
+        mask.astype(float),
+        np.ones((panel.n_times, int(unit))),
+        np.ones((panel.n_units, int(time))),
+        constant=not (unit or time),
+        tol=1e-12,
+        max_sweeps=1000,
+    )
+    level = float(fit.constant[0])
+    unit_fe = time_fe = None
+    if unit:
+        alpha = fit.unit_coef[:, 0, 0]
+        shift = alpha @ mask.sum(axis=1) / panel.n_obs
+        level, unit_fe = level + shift, alpha - shift
+    if time:
+        gamma = fit.time_coef[:, 0, 0]
+        shift = gamma @ mask.sum(axis=0) / panel.n_obs
+        level, time_fe = level + shift, gamma - shift
+    return level, unit_fe, time_fe

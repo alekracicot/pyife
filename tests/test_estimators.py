@@ -63,7 +63,7 @@ def test_covariates_absorbed_or_collinear_are_rejected() -> None:
     frame = panel.frame.assign(x2=panel.frame["i"] * 0.3, x3=2 * panel.frame["x1"])
 
     def panel_with(covariates: list[str]) -> PanelData:
-        return PanelData.from_long(frame, unit="i", time="t", outcome="y", covariates=covariates)
+        return PanelData(frame, unit="i", time="t", outcome="y", covariates=covariates)
 
     with pytest.raises(ValueError, match=r"\['x2'\] are constant"):
         LinearIFE(1, additive_unit_fe=True).fit(panel_with(["x1", "x2"]))
