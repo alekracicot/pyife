@@ -161,8 +161,12 @@ def iterative_least_squares(
 
     * unweighted, complete or without factors: demean once and run Bai's
       iteration (:func:`_complete_least_squares`);
-    * unweighted with missing cells: EM (:func:`_em_least_squares`);
-    * weighted: alternating weighted regressions (:func:`_weighted_least_squares`).
+    * missing cells with factors, or weights: alternating regressions on the
+      observed cells (:func:`_weighted_least_squares`), with weight 1 per cell
+      when the panel has none.
+
+    :func:`_em_least_squares` minimizes the same SSR on missing cells but can
+    crawl when the factors are weakly identified; tests keep it as a reference.
 
     Parameters
     ----------
@@ -199,13 +203,17 @@ def iterative_least_squares(
         "max_iter": max_iter,
         "start": start,
     }
+    complete = sample.cells.size == sample.shape[0] * sample.shape[1]
+    if sample.weights is None and n_factors and not complete:
+        # Missing cells: alternating regressions on the observed cells, with
+        # weight 1 each. Same objective as EM, which can crawl when the
+        # factors are weakly identified (docs/linear_ife.md §3.2).
+        sample = dataclasses.replace(sample, weights=np.ones(sample.y.size))
     if sample.weights is not None:
         return _weighted_least_squares(sample, **settings)
     if intercept and not (unit or time):
         return _with_level_regressor(sample, **settings)
-    if sample.cells.size == sample.shape[0] * sample.shape[1] or n_factors == 0:
-        return _complete_least_squares(sample, **settings)
-    return _em_least_squares(sample, **settings)
+    return _complete_least_squares(sample, **settings)
 
 
 def _with_level_regressor(sample: Sample, *, start: np.ndarray | None, **settings) -> LSFit:
@@ -223,10 +231,7 @@ def _with_level_regressor(sample: Sample, *, start: np.ndarray | None, **setting
         start = _checked_start(start, sample.X.shape[1])
         start = np.r_[start, np.mean(sample.y - sample.X @ start)]
     settings["intercept"] = False
-    if sample.cells.size == sample.shape[0] * sample.shape[1] or settings["n_factors"] == 0:
-        fit = _complete_least_squares(augmented, start=start, **settings)
-    else:
-        fit = _em_least_squares(augmented, start=start, **settings)
+    fit = _complete_least_squares(augmented, start=start, **settings)
     return dataclasses.replace(fit, beta=fit.beta[:-1], intercept=float(fit.beta[-1]))
 
 

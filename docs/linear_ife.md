@@ -100,9 +100,8 @@ $(\beta, \mu, F, \gamma)$ on the weighted path (3.4).
 | Panel | Path | Section |
 |-------|------|---------|
 | Unweighted, complete, or without factors | Demean once, Bai's iteration | 3.1 |
-| Unweighted, level only (no unit or time effects) | 3.1 or 3.2 with $\mu$ as a column of ones in $X$ | 2 |
-| Unweighted, missing cells, with factors | EM on the full grid | 3.2 |
-| Weighted (any) | Weighted regressions per unit and per period | 3.4 |
+| Unweighted, complete, level only (no unit or time effects) | 3.1 with $\mu$ as a column of ones in $X$ | 2 |
+| Missing cells with factors, or weighted | Regressions per unit and per period on the observed cells (weight 1 when unweighted) | 3.4 |
 
 ### 3.1 Complete panel
 
@@ -125,7 +124,17 @@ F, Λ = factor_step(y - Xβ, R)                 # full SVD at the final β
 μ, α, γ = means of Y - Xβ                     # only if intercept
 ```
 
-### 3.2 Missing cells
+### 3.2 Missing cells: why not EM
+
+Missing cells go to the alternating regressions of 3.4, with weight 1 per
+observed cell. EM, described here, minimizes the same SSR and reaches the
+same estimate (tests), but each sweep corrects only part of the imputed
+cells. Near the solution the error shrinks by a factor $\rho$ per sweep, and
+$\rho \to 1$ when the observed cells pin the factors down weakly. On the
+`weighted_miss20` draws fitted without weights, EM needed more than 100,000
+sweeps on 10 of 50 draws (669 s in all); the regressions converged on all
+50 (28 s in all, median 23 sweeps). `_em_least_squares` stays as the test
+reference.
 
 `_em_least_squares`. Demeaning the observed cells and then filling the
 holes with $\lambda_i' f_t$ is a different, biased estimator. So $\mu$,
@@ -146,10 +155,14 @@ sweep(β, G):
 
 Why the SSR on the observed cells never rises. Write $Z$ for the filled
 grid and $M$ for the current fit. For any candidate fit $M'$,
-$\lVert Z - M' Vert^2 = \sum_{\mathcal{O}} (r - M')^2 + \sum_{	ext{missing}} (M - M')^2
+$\lVert Z - M' 
+Vert^2 = \sum_{\mathcal{O}} (r - M')^2 + \sum_{	ext{missing}} (M - M')^2
 \ge \mathrm{SSR}(M')$, with equality at $M' = M$. So if the refit $M_{	ext{new}}$
-minimizes $\lVert Z - M' Vert^2$ over the model, then
-$\mathrm{SSR}(M_{	ext{new}}) \le \lVert Z - M_{	ext{new}} Vert^2 \le \lVert Z - M Vert^2 = \mathrm{SSR}(M)$,
+minimizes $\lVert Z - M' 
+Vert^2$ over the model, then
+$\mathrm{SSR}(M_{	ext{new}}) \le \lVert Z - M_{	ext{new}} 
+Vert^2 \le \lVert Z - M 
+Vert^2 = \mathrm{SSR}(M)$,
 and the $eta$ step only lowers it further. Means then $R$ components are
 that minimizer with unit or time effects (the within transform is
 orthogonal to the centered factor term), but not with a lone $\mu$, where

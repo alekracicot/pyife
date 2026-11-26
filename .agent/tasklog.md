@@ -76,23 +76,8 @@ noted) and are reproducible from it.
 9. **Done (2026-11-26): the intercept-only convention.** A lone `μ` is now
    fitted beside the factors as a column of ones, on every path. See the
    log entry of that date.
-10. **Use one path for every incomplete panel.**
-    - Evidence: the weighted alternating regressions converge in 22–78 sweeps
-      on over-specified fits, where EM can hit `max_iter=1000` (the CV test
-      warns). They need item 9 first.
-    - Evidence: in the divorce example, R = 2 on the untreated cells (46 × 33,
-      71% observed) needs 11,866 sweeps; at 1,000 its predicted effects are
-      off by up to 0.76 log points. R = 4 and R = 10 on the 99% complete
-      panel do not converge in 20,000.
-    - Evidence (2026-11-26 benchmark): the only pyife fits that stop at
-      `max_iter=200` are `linear_ife_unweighted` on `weighted_miss20`: 30% of
-      draws, mean 87 sweeps. That is the EM path on a panel with 20% missing
-      and spread-out noise. Every other pyife fit converged; R stops early on
-      `hetero_miss20` (xtife, 2%) and `strong_x` (fect, 4%).
-    - Done when: unweighted missing-cell fits use the same path as weighted
-      fits, and the benchmark shows no loss. After item 9 the 30% on
-      `weighted_miss20` is unchanged, so it is EM's slowness, not the
-      intercept step.
+10. **Done (2026-11-26): one path for every incomplete panel.** Missing
+    cells use the alternating regressions with weight 1. See the log.
 11. **Store only the observed cells.**
     - Evidence: the solvers hold dense `N × T` grids. At 2,500 × 300 with 42%
       missing the peak is 91 MB, but a network panel with 50,000 routes and
@@ -137,6 +122,21 @@ noted) and are reproducible from it.
     is a weighted linear fit.
 
 ## Log
+
+### 2026-11-26 · Missing cells use alternating regressions
+
+Unweighted panels with missing cells and factors now go to the weighted
+solver with weight 1 per observed cell, instead of EM. Same SSR, same
+estimate (a test checks both against each other at tol 1e-12 for every kind
+of additive effect, to 1e-7 in β). On `weighted_miss20` without weights,
+EM needed over 100,000 sweeps on 10 of 50 draws (669 s); the regressions
+converged on all 50 (28 s). Monte Carlo: no pyife mean β̂, RMSE, or coverage
+changed in the report; missing-cell designs fit faster (`miss40` 13 → 8 ms,
+`miss20_twoway` 13 → 11 ms); `linear_ife_unweighted` on `weighted_miss20`
+stops at 200 sweeps on 20% of draws (was 30%). Large panels: 2,500 × 300 in
+2.0 s (was 3.4 s), peak 56 MB (was 91 MB); 2,500 × 52 in 0.42 s (was 0.35 s);
+β̂ matches fect to 2e-8. Open: the stopping rule measures the last move, not
+the distance to the optimum.
 
 ### 2026-11-26 · Lone intercept fitted beside the factors
 

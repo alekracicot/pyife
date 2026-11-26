@@ -10,7 +10,7 @@ $$
 **Status.** Linear IFE by least squares (Bai 2009) is implemented, on
 balanced and unbalanced panels, with robust and bootstrap standard errors,
 bias corrections, and factor-number selection. On a 2,500 × 300 panel with
-42% of cells missing it fits in about 3 s, against about 55 s for R's `fect`
+42% of cells missing it fits in about 2 s, against about 55 s for R's `fect`
 ([benchmarks](benchmarks/README.md)). What is implemented and what is planned:
 the [status table](docs/README.md#status).
 

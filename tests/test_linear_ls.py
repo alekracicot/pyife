@@ -237,6 +237,36 @@ def test_intercept_beside_factors_with_a_nonzero_mean(missing: float) -> None:
     assert fit.ssr < 1e-10
 
 
+@pytest.mark.parametrize(
+    ("unit", "time", "intercept"),
+    [(False, False, False), (False, False, True), (True, False, True), (True, True, True)],
+)
+def test_missing_cells_reach_the_em_solution(unit: bool, time: bool, intercept: bool) -> None:
+    """Alternating regressions and EM minimize the same SSR; run tight, they agree."""
+    from pyife.linear.solver import _em_least_squares
+
+    rng = np.random.default_rng(10)
+    loadings, factors = rng.normal(size=(30, 2)), rng.normal(size=(25, 2))
+    interactive = loadings @ factors.T
+    covariates = rng.normal(size=(30, 25, 1)) + interactive[:, :, None]
+    outcome = 0.5 + 1.5 * covariates[:, :, 0] + interactive + 0.5 * rng.normal(size=(30, 25))
+    panel = panel_from_grid(outcome, covariates, random_mask(rng, 30, 25, 0.3))
+    sample = Sample(panel.y, panel.X, panel.cells, panel.shape)
+    settings = {"n_factors": 2, "unit": unit, "time": time, "tol": 1e-12, "max_iter": 100_000}
+    ours = iterative_least_squares(sample, intercept=intercept, **settings)
+
+    lone = intercept and not (unit or time)  # EM fits a lone level as a column of ones
+    em_sample = replace(sample, X=np.column_stack([panel.X, np.ones(panel.n_obs)]))
+    em = _em_least_squares(
+        em_sample if lone else sample, intercept=intercept and not lone, start=None, **settings
+    )
+    assert ours.converged and em.converged
+    np.testing.assert_allclose(ours.beta, em.beta[:1], atol=1e-7)
+    if intercept:
+        assert ours.intercept == pytest.approx(em.beta[1] if lone else em.intercept, abs=1e-7)
+    np.testing.assert_allclose(ours.resid @ ours.resid, em.resid @ em.resid, rtol=1e-9)
+
+
 @pytest.mark.filterwarnings("ignore::pyife.ConvergenceWarning")  # stops early on purpose
 def test_ssr_never_rises_with_more_sweeps() -> None:
     """Each sweep is a descent step, so a longer run is never worse."""
