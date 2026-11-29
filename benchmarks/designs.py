@@ -5,7 +5,7 @@ Every design changes one or two things relative to ``baseline``: a balanced
 that loads on the factor (``x_loading = 1``), so ignoring the factors biases
 ``beta``.
 
-``standard``, the default run, picks 14 designs across the groups, one per
+``standard``, the default run, picks 16 designs across the groups, one per
 thing that can go wrong.
 ``core`` holds the designs for point estimates. ``inference`` adds designs
 for the bias corrections and standard errors: heteroskedastic noise that
@@ -43,6 +43,7 @@ _BOTH = {"additive_unit_fe": True, "additive_time_fe": True}
 _HETERO_UNIT = {"x_time_loading": 1.0, "hetero_unit": 0.75}
 _HETERO_TIME = {"x_unit_loading": 1.0, "hetero_time": 0.75}
 _HETERO_BOTH = {**_HETERO_UNIT, **_HETERO_TIME}
+_TRENDS = {"x_trend_loading": 3.0, **_HETERO_BOTH, **_BOTH}
 
 _CORE = (
     _design("baseline", "Balanced 40 × 40, R = 1, X loads on the factor"),
@@ -97,6 +98,25 @@ _INFERENCE = (
         "AR(1) 0.5 in X and noise: nonrobust and HC1 SE too small; cluster covers",
         ar1=0.5,
     ),
+    _design(
+        "unit_trends",
+        "hetero_both plus unit trends as controls, X trends with them: LS and SE fine; "
+        "the corrections refuse",
+        trend_group=1,
+        **_TRENDS,
+    ),
+    _design(
+        "pair_trends",
+        "As unit_trends with trends per pair of units: BC removes B/N + C/T",
+        trend_group=2,
+        **_TRENDS,
+    ),
+    _design(
+        "group_trends",
+        "As unit_trends with trends per group of 4 units: BC removes B/N + C/T",
+        trend_group=4,
+        **_TRENDS,
+    ),
 )
 _FEATURES = (
     _design(
@@ -148,6 +168,8 @@ SUITES: dict[str, tuple[str, ...]] = {
         "hetero_both",
         "hetero_miss20",
         "ar1",
+        "unit_trends",
+        "group_trends",
         "weighted_miss20",
         "dynamic",
         "mnar",

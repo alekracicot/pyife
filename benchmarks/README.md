@@ -32,10 +32,10 @@ in `extras.py`; 0 skips them.
 
 | Suite | Designs |
 |-------|---------|
-| `standard` | Default. One design per thing that can go wrong: 14 designs |
+| `standard` | Default. One design per thing that can go wrong: 16 designs |
 | `smoke` | `baseline`, `twoway_fe`, `miss20_twoway` |
 | `core` | The 16 point-estimate designs, `baseline` to `miss20_twoway` |
-| `inference` | `baseline` and the six designs for bias corrections and standard errors |
+| `inference` | `baseline` and the nine designs for bias corrections and standard errors |
 | `features` | `baseline`, weights, dynamic panel, missing not at random |
 | `all` | Everything |
 
@@ -110,6 +110,7 @@ simulation uses `X_it = c lambda_i' f_t + iota' lambda_i + iota' f_t + eta_it`):
 | `cell_hetero` | Each cell's noise SD is scaled by `h_it`; the panel gets precision weights `w = 1 / h²`: WLS beats unweighted LS |
 | `lag_y` | `Y` depends on its own lag, which becomes the regressor `ylag`; the first period is dropped: Nickell-type `O(1/T)` bias |
 | `missing_on_shock` | Cells with bad shocks drop out more often: missing not at random, so every estimator is biased |
+| `trend_group` + `x_trend_loading` | Groups of this size get their own linear and quadratic trends, in `Y` and as controls in `X`; `X` trends with them. Size 1 is unit trends, which both corrections refuse |
 
 The variance rises with the loading itself: a symmetric function of
 `lambda_i`, such as `lambda_i^2`, would leave `B` at zero.

@@ -56,7 +56,7 @@ fit.factors_frame()  # F, indexed by period
 
 - [API](docs/api.md): what you can call.
 - [Method](docs/linear_ife.md): the model, the algorithms in pseudocode, standard errors, bias corrections, references.
-- [Example](docs/example/divorce_kim_oka.ipynb): Kim & Oka (2014) divorce reforms, from data to counterfactuals.
+- [Example](docs/example/divorce_kim_oka.ipynb): Moon & Weidner (2015) Table III on Kim & Oka's (2014) divorce data, reproduced.
 - [Benchmarks](benchmarks/README.md): Monte Carlo against the truth and R (`xtife`, `fect`).
 - [Contributing](CONTRIBUTING.md): setup, layout, and code conventions.
 

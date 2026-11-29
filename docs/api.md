@@ -122,7 +122,9 @@ The model is a frozen dataclass of settings. Use
 columns of the panel's table (default: the unit column). Every covariance
 uses Bai's $Z$ and the IFE degrees of freedom:
 [method §3](linear_ife.md#3-standard-errors). Bias corrections:
-[method §4](linear_ife.md#4-bias-correction).
+[method §4](linear_ife.md#4-bias-correction). They raise `ValueError` when a
+covariate is identified by about one unit or period, such as a unit trend
+in `X`.
 
 ## `IFEResults`
 

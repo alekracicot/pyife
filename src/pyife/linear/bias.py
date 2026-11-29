@@ -200,6 +200,41 @@ def bias_numerators(
     return b, c, b1
 
 
+def identifying_spread(
+    z: np.ndarray, unit_codes: np.ndarray, time_codes: np.ndarray, shape: tuple[int, int]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Effective numbers of units and periods that identify each ``β_k``, each ``(K,)``.
+
+    ``r_k`` is column ``k`` of ``Z`` net of the other columns (Frisch–Waugh),
+    the variation that identifies ``β_k``. With ``u_i = Σ_t r_kit²``, the
+    effective number of units is ``(Σ_i u_i)² / Σ_i u_i²``: ``m`` for variation
+    spread evenly over ``m`` units, about 1 when one unit carries it. Periods
+    likewise. Both bias expansions are in ``1/N`` and ``1/T`` with every ``β``
+    common to many units and periods; a ``β`` identified by a few units, such
+    as a unit-specific trend, is an incidental parameter they do not cover.
+
+    Parameters
+    ----------
+    z
+        Bai's ``Z`` on the observed cells, ``(n_obs, K)``.
+    unit_codes, time_codes
+        Unit and period of each row.
+    shape
+        ``(N, T)``.
+    """
+    inverse = np.linalg.pinv(z.T @ z)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        squares = np.nan_to_num(((z @ inverse) / np.diag(inverse)) ** 2)
+
+    def effective(codes: np.ndarray, size: int) -> np.ndarray:
+        totals = np.zeros((size, z.shape[1]))
+        np.add.at(totals, codes, squares)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.nan_to_num(totals.sum(axis=0) ** 2 / (totals**2).sum(axis=0))
+
+    return effective(unit_codes, shape[0]), effective(time_codes, shape[1])
+
+
 def _pad(coef: np.ndarray, width: int) -> np.ndarray:
     """Pad axis 1 of ``coef`` with zeros up to ``width`` (the ones columns)."""
     extra = width - coef.shape[1]

@@ -11,7 +11,7 @@ import pytest
 from simulate import ife_panel, panel_from_grid, random_mask
 
 from pyife import LinearIFE, PanelData
-from pyife.linear.bias import analytic_bias_correction, bias_numerators
+from pyife.linear.bias import analytic_bias_correction, bias_numerators, identifying_spread
 from pyife.linear.estimator import bai_z
 
 EFFECTS = [
@@ -205,6 +205,94 @@ def test_bias_correction_is_exact_without_noise(method: str, missing: float) -> 
     np.testing.assert_allclose(fit.params, beta, atol=1e-6)
     np.testing.assert_allclose(fit.params_uncorrected, beta, atol=1e-6)
     assert fit.bias_correction == method
+
+
+# ----------------------------------------------------------------------
+# Covariates identified by few units: unit and group trends
+# ----------------------------------------------------------------------
+def _trend_panel(seed: int, group_size: int, *, contiguous: bool = False, noise: float = 1.0):
+    """Two-way effects, one factor, and X trending with its group's linear and quadratic trend.
+
+    The trends enter Y and, as controls, X: one column per group and power but
+    the first group's (the time effects hold the common trend). Groups are
+    ``i // n_groups`` blocks when ``contiguous``, else interleaved ``i % n_groups``.
+    """
+    n, t = 24, 20
+    rng = np.random.default_rng(seed)
+    interactive = rng.normal(size=(n, 1)) @ rng.normal(size=(t, 1)).T
+    n_groups = n // group_size
+    groups = np.arange(n) // group_size if contiguous else np.arange(n) % n_groups
+    s = np.arange(t) / (t - 1)
+    slopes = rng.normal(size=(n_groups, 2))
+    trend = slopes[groups, :1] * s + slopes[groups, 1:] * s**2
+    x = rng.normal(size=(n, t)) + interactive + 3 * trend
+    y = x + trend + interactive + rng.normal(size=n)[:, None] + rng.normal(size=t)
+    y = y + noise * rng.normal(size=(n, t))
+    member = (groups[:, None] == np.arange(1, n_groups)).astype(float)  # (N, G - 1)
+    controls = [member[:, None, :] * s[None, :, None] ** power for power in (1, 2)]
+    covariates = np.concatenate([x[:, :, None], *controls], axis=2)
+    return panel_from_grid(y, covariates)
+
+
+def test_spread_counts_the_units_and_periods_behind_each_coefficient() -> None:
+    n, t = 10, 6
+    rng = np.random.default_rng(0)
+    four_units = np.zeros((n, t))
+    four_units[:4] = 1.0
+    one_unit = np.zeros((n, t))
+    one_unit[4] = rng.normal(size=t)
+    elsewhere = np.zeros((n, t))
+    elsewhere[5:] = rng.normal(size=(5, t))
+    z = np.column_stack([four_units.ravel(), one_unit.ravel(), elsewhere.ravel()])
+    units, periods = identifying_spread(
+        z, np.repeat(np.arange(n), t), np.tile(np.arange(t), n), (n, t)
+    )
+    np.testing.assert_allclose(units[:2], [4.0, 1.0])
+    np.testing.assert_allclose(periods[0], t)
+
+
+def test_spread_sees_a_unit_specific_part_net_of_the_other_columns() -> None:
+    n, t = 10, 6
+    rng = np.random.default_rng(1)
+    common = rng.normal(size=(n, t))
+    unit_trend = np.zeros((n, t))
+    unit_trend[0] = np.arange(t)
+    # Each column alone is spread over every unit, but net of the first, the
+    # second is unit 0's trend: its β is identified by that unit alone.
+    z = np.column_stack([common.ravel(), (common + unit_trend).ravel()])
+    units, _ = identifying_spread(z, np.repeat(np.arange(n), t), np.tile(np.arange(t), n), (n, t))
+    assert units[1] == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.parametrize("method", ["analytic", "jackknife"])
+def test_corrections_refuse_unit_trends(method: str) -> None:
+    model = LinearIFE(
+        1, additive_unit_fe=True, additive_time_fe=True, bias_correction=method, max_iter=5000
+    )
+    with pytest.raises(ValueError, match="identified by many units and periods"):
+        model.fit(_trend_panel(2, group_size=1))
+
+
+@pytest.mark.parametrize("method", ["analytic", "jackknife"])
+def test_corrections_take_group_trends(method: str) -> None:
+    panel = _trend_panel(3, group_size=4, noise=0.0)
+    model = LinearIFE(
+        1,
+        additive_unit_fe=True,
+        additive_time_fe=True,
+        bias_correction=method,
+        tol=1e-12,
+        max_iter=20000,
+    )
+    fit = model.fit(panel)
+    assert fit.params["x1"] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_jackknife_names_groups_lost_in_a_half_panel() -> None:
+    panel = _trend_panel(4, group_size=4, contiguous=True)
+    model = LinearIFE(1, additive_unit_fe=True, additive_time_fe=True, bias_correction="jackknife")
+    with pytest.raises(ValueError, match="a half panel cannot be fitted"):
+        model.fit(panel)
 
 
 def test_jackknife_refits_on_four_half_panels(monkeypatch: pytest.MonkeyPatch) -> None:

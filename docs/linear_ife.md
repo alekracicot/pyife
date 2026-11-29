@@ -252,6 +252,29 @@ It needs half panels large enough for the leading bias terms (about 40 or
 more in each dimension). Both corrections keep the covariance of the
 uncorrected estimator; the raw estimate is `params_uncorrected`.
 
+Both corrections expand in $1/N$ and $1/T$ with every $\beta$ common to many
+units and periods. A $\beta$ identified by one unit, such as a unit-specific
+trend in $X$, is an incidental parameter like $\lambda_i$: its bias is not
+$O(1/N) + O(1/T)$, and through $\hat D^{-1}$ the error moves every other
+coefficient. So both corrections first count the effective units and periods
+behind each $\beta$
+([`identifying_spread`](../src/pyife/linear/bias.py)):
+
+```text
+r_k   = column k of Z net of the other columns (Frisch–Waugh)
+u_i   = Σ_t r_k,it²            (same over i for periods)
+N_eff = (Σ_i u_i)² / Σ_i u_i²  (m for variation spread evenly over m units)
+refuse when N_eff or T_eff < 2.2
+```
+
+Net of time effects, a unit-specific control is that unit against the
+reference unit, so $N_\text{eff} \le 2$; controls for pairs of units give
+about 4 and groups of four about 8 (benchmarks `unit_trends`, `pair_trends`,
+`group_trends`). Least squares and the standard errors do not need the
+check: unit trends in $X$ give the same $\hat\beta$ as projecting them out
+of $Y$ and $X$ first. The jackknife also refuses a control that vanishes
+from a half panel, such as a group that sits in one half of the units.
+
 ## 5. Choosing $R$
 
 [`select_n_factors`](../src/pyife/selection.py) fits $r = 0, \ldots, r_{\max}$:
