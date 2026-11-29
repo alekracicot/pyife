@@ -19,3 +19,7 @@ htmlcov/
 benchmarks/output/
 .env
 .DS_Store
+
+# Agent scratch
+.agents/tasklog.md
+.claude/

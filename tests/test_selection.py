@@ -125,7 +125,7 @@ def test_ahn_horenstein_known_eigenvalues() -> None:
 
 
 # Over-specified fits on the training folds (r = 3 > 2) can stop at max_iter on
-# the EM path; the CV choice is still right. Tracked in .agent/tasklog.md.
+# the EM path; the CV choice is still right.
 @pytest.mark.filterwarnings("ignore::pyife.ConvergenceWarning")
 def test_cross_validation_selects_the_true_rank() -> None:
     rng = np.random.default_rng(3)
