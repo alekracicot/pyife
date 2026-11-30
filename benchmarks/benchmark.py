@@ -107,9 +107,12 @@ def applies(name: str, dgp: LinearIFEDGP) -> bool:
 
     The analytic corrections and the R packages take no weights, dropping
     the weights matters only when there are some, and the dynamic
-    correction is for a lagged outcome.
+    correction is for a lagged outcome. Both corrections refuse unit trends
+    (tested in ``tests/test_linear_bias.py``).
     """
     weighted = dgp.cell_hetero > 0
+    if name in ("linear_ife_bc", "linear_ife_jk") and dgp.trend_group == 1:
+        return False
     if name in R_ESTIMATORS:
         return not weighted
     if name == "linear_ife_unweighted":
@@ -187,7 +190,7 @@ def fit_r(name: str, worlds: Sequence[SimulatedPanel], tol: float, max_iter: int
         return [_failure("Rscript not found")] * len(worlds)
     first = worlds[0]
     spec = first.panel.spec
-    names = list(first.covariate_names)
+    names = list(spec.covariates)  # the scored ones, then any controls
     with tempfile.TemporaryDirectory() as directory:
         data_path = Path(directory) / "panels.csv"
         out_path = Path(directory) / "fits.csv"

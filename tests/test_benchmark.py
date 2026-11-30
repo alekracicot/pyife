@@ -119,6 +119,24 @@ def test_regressor_knobs_add_unit_and_time_terms() -> None:
     np.testing.assert_array_equal(world.epsilon, base.epsilon)
 
 
+def test_group_trends_enter_y_and_x_as_controls() -> None:
+    both = {"additive_unit_fe": True, "additive_time_fe": True}
+    plain = LinearIFEDGP(n=8, t=6, r=1, beta=(2.0,), **both)
+    trended = LinearIFEDGP(n=8, t=6, r=1, beta=(2.0,), trend_group=2, x_trend_loading=3.0, **both)
+    base, world = plain.simulate(4), trended.simulate(4)
+    names = world.panel.spec.covariates
+    assert world.covariate_names == ("x1",)  # only x1 is scored
+    # Four groups, the first dropped: the time effects hold the common trend.
+    assert names == ("x1", "g1_1", "g1_2", "g1_3", "g2_1", "g2_2", "g2_3")
+    # Groups are interleaved: units 1 and 5 share group 1.
+    g1 = world.panel.to_dense(world.panel.frame["g1_1"].to_numpy())
+    np.testing.assert_array_equal(np.flatnonzero(g1.any(axis=1)), [1, 5])
+    # Y gains the trend once directly and once through β · x_trend_loading.
+    added_x = world.panel.to_dense(world.panel.X[:, 0]) - base.panel.to_dense(base.panel.X[:, 0])
+    added_y = world.panel.to_dense(world.panel.y) - base.panel.to_dense(base.panel.y)
+    np.testing.assert_allclose(added_y, added_x / 3.0 * (1 + 2.0 * 3.0))
+
+
 def test_hetero_knobs_scale_the_noise_by_the_first_factor() -> None:
     plain = LinearIFEDGP(n=5, t=4, r=2, beta=(1.0,))
     hetero = LinearIFEDGP(n=5, t=4, r=2, beta=(1.0,), hetero_unit=1.0, hetero_time=0.5)
@@ -170,7 +188,7 @@ def test_suites_name_known_designs() -> None:
     for members in SUITES.values():
         assert set(members) <= set(DESIGNS)
     assert len(SUITES["core"]) == 16
-    assert len(SUITES["standard"]) == 14
+    assert len(SUITES["standard"]) == 16
     assert SUITES["all"] == tuple(DESIGNS)
     assert set(SUITES["core"]) | set(SUITES["inference"]) | set(SUITES["features"]) == set(DESIGNS)
     assert {"baseline", "hetero_unit", "hetero_time", "ar1"} <= set(SUITES["inference"])

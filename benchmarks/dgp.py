@@ -51,6 +51,14 @@ Four knobs target the newer features:
 - ``missing_on_shock``: a cell is dropped with probability
   ``2 · missing_rate · Φ(-missing_on_shock · u_it)``, so bad shocks go
   missing more often: missing not at random.
+- ``trend_group``: units form groups of this size (interleaved,
+  ``i mod N/size``), and each group gets its own linear and quadratic trend
+  in ``Y``, ``c_g1 s + c_g2 s²`` with ``s = t / (T - 1)``. The panel carries
+  the trends as controls ``g1_*`` and ``g2_*``, one per group but the first
+  (time effects hold the common trend); only ``x1 .. xK`` are scored.
+  ``x_trend_loading`` adds that trend to ``X``, so ``X`` and the controls are
+  correlated, as a staggered reform is with state trends. Size 1 gives unit
+  trends. The trends come from a separate stream, ``default_rng([seed, 1])``.
 
 Every knob defaults to zero, adds no random draws, and leaves the default
 draw unchanged.
@@ -129,6 +137,8 @@ class LinearIFEDGP:
     factor_mean: float = 0.0
     lag_y: float = 0.0
     missing_on_shock: float = 0.0
+    trend_group: int = 0
+    x_trend_loading: float = 0.0
     additive_unit_fe: bool = False
     additive_time_fe: bool = False
     missing_rate: float = 0.0
@@ -151,6 +161,10 @@ class LinearIFEDGP:
             raise ValueError("lag_y must be in (-1, 1)")
         if self.missing_on_shock and not 0.0 < self.missing_rate <= 0.5:
             raise ValueError("missing_on_shock needs missing_rate in (0, 0.5]")
+        if self.trend_group and (
+            self.n % self.trend_group or not (self.additive_unit_fe and self.additive_time_fe)
+        ):
+            raise ValueError("trend_group must divide n and needs unit and time effects")
         if self.r == 0 and (self.hetero_unit or self.hetero_time):
             raise ValueError("hetero_unit and hetero_time scale by the first factor; need r >= 1")
 
@@ -183,6 +197,8 @@ class LinearIFEDGP:
             + self.x_time_loading * factors.sum(axis=1)[None, :, None]
             + eta
         )
+        trend, controls = self._group_trends(seed)
+        covariates = covariates + self.x_trend_loading * trend[:, :, None]
         weights = None
         if self.cell_hetero:
             cell_scale = np.exp(self.cell_hetero * rng.normal(size=(self.n, self.t)) / 2)
@@ -193,6 +209,7 @@ class LinearIFEDGP:
             + unit_fe[:, None]
             + time_fe[None, :]
             + interactive
+            + trend
             + epsilon
         )
 
@@ -217,6 +234,8 @@ class LinearIFEDGP:
         }
         for j, name in enumerate(covariate_names):
             frame[name] = covariates[unit_index, time_index, j]
+        for name, values in controls.items():
+            frame[name] = values[unit_index, time_index]
         if weights is not None:
             frame["w"] = weights[unit_index, time_index]
 
@@ -225,7 +244,7 @@ class LinearIFEDGP:
             unit="i",
             time="t",
             outcome="y",
-            covariates=covariate_names,
+            covariates=(*covariate_names, *controls),
             weights=None if weights is None else "w",
         )
         first = 1 if self.lag_y else 0
@@ -242,6 +261,22 @@ class LinearIFEDGP:
             dgp=self,
             seed=seed,
         )
+
+    def _group_trends(self, seed: int) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+        """Each group's trend on the grid, and the control columns, or zeros and none."""
+        if not self.trend_group:
+            return np.zeros((self.n, self.t)), {}
+        n_groups = self.n // self.trend_group
+        groups = np.arange(self.n) % n_groups
+        s = np.arange(self.t) / (self.t - 1)
+        slopes = np.random.default_rng([seed, 1]).normal(size=(n_groups, 2))
+        trend = slopes[groups, :1] * s + slopes[groups, 1:] * s**2
+        controls = {
+            f"g{power}_{g}": np.outer(groups == g, s**power).astype(float)
+            for power in (1, 2)
+            for g in range(1, n_groups)
+        }
+        return trend, controls
 
 
 @dataclass
@@ -266,8 +301,11 @@ class SimulatedPanel:
 
     @property
     def covariate_names(self) -> tuple[str, ...]:
-        """Covariate column names: ``ylag`` first with a lagged outcome, then ``x1 .. xK``."""
-        return tuple(self.panel.spec.covariates)
+        """Scored covariates: ``ylag`` first with a lagged outcome, then ``x1 .. xK``.
+
+        The panel's own list adds the trend controls after these.
+        """
+        return tuple(self.panel.spec.covariates)[: self.beta.size]
 
     def force(self) -> str:
         """Additive-effect switch in the vocabulary used by the R estimators."""

@@ -19,7 +19,7 @@ import pandas as pd
 
 from pyife.covariance import CovType, check_cov_type
 from pyife.exceptions import ConvergenceWarning
-from pyife.linear.bias import analytic_bias_correction
+from pyife.linear.bias import analytic_bias_correction, identifying_spread
 from pyife.linear.solver import LSFit, Sample, iterative_least_squares
 from pyife.panel import PanelData
 from pyife.projection import project_out, with_ones
@@ -30,6 +30,11 @@ BiasCorrection = Literal["analytic", "dynamic", "jackknife"]
 Start = Literal["best", "ols", "zero"]
 _BIAS_CORRECTIONS = ("analytic", "dynamic", "jackknife")
 _STARTS = ("best", "ols", "zero")
+# Fewest effective units or periods behind a β for a bias correction. Net of
+# time effects, a unit-specific control is that unit against the reference
+# unit: at most 2. Pairs of units give about 4 (2.4 at least in 200 draws of
+# the pair_trends benchmark), groups of four about 8.
+_MIN_SPREAD = 2.2
 
 
 @dataclass(frozen=True, eq=False)
@@ -269,7 +274,29 @@ class LinearIFE:
             results.panel.X, results.panel, results.loadings, results.factors, **self._effects()
         )
 
+    def _check_spread(self, results: IFEResults) -> None:
+        """Raise when a ``β`` is identified by too few units or periods to bias-correct."""
+        panel = results.panel
+        z = self._z(results) * np.sqrt(results.weights)[:, None]
+        units, periods = identifying_spread(z, panel.unit_codes, panel.time_codes, panel.shape)
+        narrow = [
+            name
+            for name, n_units, n_times in zip(results.params.index, units, periods, strict=True)
+            if min(n_units, n_times) < _MIN_SPREAD
+        ]
+        if narrow:
+            more = f" and {len(narrow) - 3} more" if len(narrow) > 3 else ""
+            raise ValueError(
+                f"bias_correction={self.bias_correction!r} needs every β identified by many "
+                f"units and periods, but {narrow[:3]}{more} rest on fewer than "
+                f"{_MIN_SPREAD:g}. Unit- or period-specific controls, such as unit trends, "
+                "are incidental parameters the correction does not cover. Fit without a "
+                "bias correction, or project those controls out of Y and X first."
+            )
+
     def _bias_corrected(self, results: IFEResults) -> IFEResults:
+        if self.n_factors or self.bias_correction == "jackknife":
+            self._check_spread(results)
         if self.bias_correction == "jackknife":
             beta = split_panel_jackknife(results)
         else:

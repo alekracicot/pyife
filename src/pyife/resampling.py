@@ -83,7 +83,14 @@ def split_panel_jackknife(results: IFEResults) -> np.ndarray:
     model = dataclasses.replace(results.model, cov_type=None, bias_correction=None)
 
     def mean_of_halves(first: np.ndarray) -> np.ndarray:
-        fits = [model.fit(panel.subset(rows)).params.to_numpy() for rows in (first, ~first)]
+        try:
+            fits = [model.fit(panel.subset(rows)).params.to_numpy() for rows in (first, ~first)]
+        except ValueError as exc:
+            raise ValueError(
+                "The split-panel jackknife refits on half the units and half the periods, "
+                f"and a half panel cannot be fitted: {exc} Controls specific to a block of "
+                "units or periods vanish from some halves."
+            ) from exc
         return (fits[0] + fits[1]) / 2
 
     by_units = mean_of_halves(panel.unit_codes < panel.n_units // 2)
