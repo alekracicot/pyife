@@ -4,7 +4,7 @@
 ``r = 0 .. r_max`` and scores each ``r`` with five criteria.
 
 - **IC1, IC2, IC3** (Bai & Ng 2002, Econometrica 70(1), Prop. 1; applied to
-  IFE residuals as in Bai 2009, §9.4). ``IC_j(r) = ln V(r) + r g_j`` with
+  IFE residuals as in Bai 2009, §9 and its supplement). ``IC_j(r) = ln V(r) + r g_j`` with
   ``V(r) = SSR(r) / n_obs`` and, writing ``C² = min(N, T)``::
 
       g1 = (N + T) / (N T) · ln(N T / (N + T))

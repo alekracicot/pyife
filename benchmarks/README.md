@@ -50,21 +50,7 @@ uv run python benchmarks/scale.py --t 52 150 300 --reps 3
 ```
 
 Each panel has 2,500 units, two factors, and unit and time effects. Each
-unit is active over its own window, with 5% random gaps besides. Median fit
-time, measured once (November 2026, Apple M-series laptop; Python 3.11,
-numpy 2.4, R 4.6, fect 2.4.5, xtife 0.1.4):
-
-| N × T | missing | pyife | fect | xtife |
-|-------|--------:|------:|-----:|------:|
-| 2,500 × 52 | 42% | 0.42 s | 3.2 s | 76 s |
-| 2,500 × 150 | 42% | 1.2 s | 26 s | 606 s (1 draw) |
-| 2,500 × 300 | 42% | 2.0 s | 55 s | not run |
-
-All three agree on β̂ to 1e-6. pyife's time includes its two starts and the
-standard errors, and it peaks at 56 MB at 2,500 × 300 (pyife times re-run
-on 2026-11-26 after missing cells moved to alternating regressions). fect stops at its
-1,000-iteration cap at T = 150 and 300. xtife at T = 300 would take about 40
-minutes per fit.
+unit is active over its own window, with 5% random gaps besides.
 
 ## Files
 
@@ -99,7 +85,7 @@ goes to every estimator (`force` in R).
 factors biases `beta`.
 
 The other knobs default to 0, draw no extra random numbers, and leave the
-`core` draws unchanged. They target inference, following Bai (2009, §7, whose
+`core` draws unchanged. They target inference, following Bai (2009, §7; his §11
 simulation uses `X_it = c lambda_i' f_t + iota' lambda_i + iota' f_t + eta_it`):
 
 | Knob | Effect |

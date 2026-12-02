@@ -7,9 +7,6 @@ $$
 Y_{it} = \mu + X_{it}'\beta + \alpha_i + \gamma_t + \lambda_i' f_t + \varepsilon_{it}
 $$
 
-On a 2,500 × 300 panel with 42% of cells missing, pyife fits in about 2 s,
-against about 55 s for R's `fect` ([benchmarks](benchmarks/README.md)).
-
 ## Install
 
 Requires Python ≥ 3.10. pyife is not on PyPI yet; install from GitHub:
