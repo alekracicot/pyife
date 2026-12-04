@@ -54,6 +54,7 @@ PYTHON_ESTIMATORS: dict[str, dict[str, Any]] = {
     "linear_ife_jk": {"bias_correction": "jackknife", "cov_type": "HC1"},
     "linear_ife_dyn": {"bias_correction": "dynamic", "bias_lags": 1, "cov_type": "HC1"},
     "linear_ife_unweighted": {"unweighted": True},
+    "linear_ife_nn": {"start": "nuclear", "cov_type": "nonrobust"},
 }
 # Covariance variants: linear_ife's fit with other standard errors, no refit.
 COV_VARIANTS: dict[str, tuple[str, dict[str, Any]]] = {
@@ -64,8 +65,10 @@ COV_VARIANTS: dict[str, tuple[str, dict[str, Any]]] = {
 # R estimator -> package that provides it.
 R_ESTIMATORS = {"xtife": "xtife", "xtife_bc": "xtife", "fect": "fect"}
 ESTIMATORS = (*PYTHON_ESTIMATORS, *COV_VARIANTS, *R_ESTIMATORS)
-# The bootstrap refits 99 times per draw, so it runs only when asked for.
-DEFAULT_ESTIMATORS = tuple(name for name in ESTIMATORS if name != "linear_ife_boot")
+# Opt-in: the bootstrap refits 99 times per draw, and the nuclear start
+# matches linear_ife except where it lands in strong_x's local optimum.
+OPT_IN = ("linear_ife_boot", "linear_ife_nn")
+DEFAULT_ESTIMATORS = tuple(name for name in ESTIMATORS if name not in OPT_IN)
 RESULT_COLUMNS = [
     "design",
     "rep",
@@ -529,7 +532,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--estimators",
         default=",".join(DEFAULT_ESTIMATORS),
-        help=f"Comma-separated subset of {', '.join(ESTIMATORS)}. Default: all but linear_ife_boot",
+        help=(
+            f"Comma-separated subset of {', '.join(ESTIMATORS)}. "
+            f"Default: all but {', '.join(OPT_IN)}"
+        ),
     )
     parser.add_argument("--tol", type=float, default=1e-8)
     parser.add_argument("--max-iter", type=int, default=200)

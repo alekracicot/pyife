@@ -150,6 +150,44 @@ the fit, or $\beta$, $\mu$, $F$, $\gamma$) by more than `tol`, or after
 the lower SSR. Pooled OLS alone can land in a poor local minimum when $X$
 loads heavily on the factors.
 
+`start="nuclear"` starts from nuclear norm regression (Moon & Weidner 2018,
+[`nuclear_norm_regression`](../src/pyife/linear/solver.py)), which needs no
+$R$ and is convex:
+
+$$
+\min_{\beta,\,\mu,\,\alpha,\,\gamma,\,\Gamma}\;
+\tfrac12 \sum_{(i,t)\in\mathcal{O}}
+\bigl(Y_{it} - \mu - X_{it}'\beta - \alpha_i - \gamma_t - \Gamma_{it}\bigr)^2
++ \tau \lVert \Gamma \rVert_* .
+$$
+
+It runs the complete or EM path of 2.4 with a different low-rank step,
+[`soft_thresholded`](../src/pyife/linear/solver.py): shrink every singular
+value by $\tau$ (Mazumder, Hastie & Tibshirani 2010). With missing cells
+this is soft-impute. SQUAREM checks the penalized objective.
+
+```text
+sweep(β, G):
+    W = Y - Xβ on observed cells, G on missing ones
+    remove the means of W (the requested effects)
+    U, S, V = svd(W);  Γ = U max(S - τ, 0) V'          # rank set by τ
+    G = means + Γ;  β = P (y - G)
+```
+
+The default $\tau = \hat\sigma(\sqrt N + \sqrt T)$ is about the largest
+singular value of the noise ([`nuclear_threshold`](../src/pyife/linear/solver.py)).
+$\hat\sigma$ is the median singular value of the pooled OLS residual grid
+over the Marchenko–Pastur median (Gavish & Donoho 2014). The nuclear start
+ignores weights.
+
+The penalty shrinks $\Gamma$, so the nuclear $\beta$ is biased; it is only
+a start. On the benchmark it gives least squares the same estimate as
+`"best"` on every `solver` design but `strong_x`. There $X$ loads three times
+on $\lambda_i'f_t$, so $X\beta$ and $\Gamma$ are hard to tell apart. The
+convex fit then puts the factor into $X\beta$, its $\beta$ is close to pooled
+OLS at any $\tau$, and least squares lands in pooled OLS's local minimum
+(bias $+0.23$, coverage $0.18$). `"best"` stays the default.
+
 ## 3. Standard errors
 
 The estimator supplies scores $s_{it} = w_{it} z_{it}\hat\varepsilon_{it}$
@@ -346,14 +384,23 @@ and `fect` against the true $\beta$ on the same draws.
 - Fernández-Val, I., & Weidner, M. (2016). Individual and time effects in
   nonlinear panel models with large N, T. *Journal of Econometrics*, 192(1),
   291–312.
+- Gavish, M., & Donoho, D. L. (2014). The optimal hard threshold for
+  singular values is $4/\sqrt{3}$. *IEEE Transactions on Information
+  Theory*, 60(8), 5040–5053.
 - Kaiser, H. F. (1958). The varimax criterion for analytic rotation in
   factor analysis. *Psychometrika*, 23(3), 187–200.
+- Mazumder, R., Hastie, T., & Tibshirani, R. (2010). Spectral
+  regularization algorithms for learning large incomplete matrices.
+  *Journal of Machine Learning Research*, 11, 2287–2322.
 - Moon, H. R., & Weidner, M. (2015). Linear regression for panel with
   unknown number of factors as interactive fixed effects. *Econometrica*,
   83(4), 1543–1579. <https://doi.org/10.3982/ECTA9382>
 - Moon, H. R., & Weidner, M. (2017). Dynamic linear panel regression models
   with interactive fixed effects. *Econometric Theory*, 33(1), 158–195.
   <https://doi.org/10.1017/S0266466615000328>
+- Moon, H. R., & Weidner, M. (2018). Nuclear norm regularized estimation
+  of panel regression models. arXiv:1810.10987.
+  <https://arxiv.org/abs/1810.10987>
 - Newey, W. K., & West, K. D. (1994). Automatic lag selection in covariance
   matrix estimation. *Review of Economic Studies*, 61(4), 631–653.
 - Su, L., Wang, F., & Wang, Y. (2025). Estimation and inference for

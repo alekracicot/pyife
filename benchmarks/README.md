@@ -10,6 +10,7 @@ uv run python benchmarks/benchmark.py --suite smoke --reps 20 --extras-reps 0
 uv run python benchmarks/benchmark.py --suite core --reps 200
 uv run python benchmarks/benchmark.py --design miss20_unit twoway_fe --reps 100
 uv run python benchmarks/benchmark.py --design ar1 --estimators linear_ife,linear_ife_boot
+uv run python benchmarks/benchmark.py --suite solver --estimators linear_ife,linear_ife_nn,xtife
 uv run python benchmarks/benchmark.py --list          # designs and suites
 ```
 
@@ -119,6 +120,7 @@ per period. Replication `r` uses seed `seed + r` in every design.
 | `linear_ife_dyn` | `bias_correction="dynamic"`, `bias_lags=1` (adds Moon & Weidner 2017's predetermined-regressor term), `cov_type="HC1"` |
 | `linear_ife_unweighted` | `linear_ife` with the panel's weight column dropped; differs from `linear_ife` only on weighted designs |
 | `linear_ife_jk` | `bias_correction="jackknife"` (split panel), `cov_type="HC1"` |
+| `linear_ife_nn` | `linear_ife` with `start="nuclear"`: least squares from the nuclear norm regression `β` (Moon & Weidner 2018). Opt-in: equal to `linear_ife` on every `solver` design but `strong_x`, where it lands in pooled OLS's local optimum |
 | `xtife` | `xtife::ife(method="static", bias_corr=FALSE)`, or `ife_unbalanced` with missing cells. Homoskedastic SE |
 | `xtife_bc` | The same with `bias_corr=TRUE` and `se="robust"` |
 | `fect` | `fect::interFE`, point estimate only |

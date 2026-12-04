@@ -46,7 +46,8 @@ fit.factors_frame()  # F, indexed by period
 | Standard errors: nonrobust, HC0/HC1, one- and two-way clusters, Newey–West, Driscoll–Kraay, unit bootstrap | Implemented |
 | Bias corrections: analytic, dynamic (lagged outcome), split-panel jackknife | Implemented |
 | Choosing $R$, factor standard errors, varimax, `predict`, Wald / F tests, plots | Implemented |
-| Nuclear-norm and two-step estimators (Moon & Weidner) | Planned |
+| Nuclear norm regression (Moon & Weidner), as `start="nuclear"` | Implemented |
+| Nuclear-norm estimator with inference, two-step estimators (Moon & Weidner) | Planned |
 | Nonlinear IFE: Poisson, logit (Chen, Fernández-Val & Weidner 2021) | Planned |
 
 ## Documentation

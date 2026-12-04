@@ -55,6 +55,7 @@ DISPLAY_ORDER = (
     "linear_ife_jk",
     "linear_ife_dyn",
     "linear_ife_unweighted",
+    "linear_ife_nn",
     "xtife",
     "xtife_bc",
     "fect",

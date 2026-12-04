@@ -20,16 +20,21 @@ import pandas as pd
 from pyife.covariance import CovType, check_cov_type
 from pyife.exceptions import ConvergenceWarning
 from pyife.linear.bias import analytic_bias_correction, identifying_spread
-from pyife.linear.solver import LSFit, Sample, iterative_least_squares
+from pyife.linear.solver import (
+    LSFit,
+    Sample,
+    iterative_least_squares,
+    nuclear_norm_regression,
+)
 from pyife.panel import PanelData
 from pyife.projection import project_out, with_ones
 from pyife.resampling import split_panel_jackknife
 from pyife.results import IFEResults
 
 BiasCorrection = Literal["analytic", "dynamic", "jackknife"]
-Start = Literal["best", "ols", "zero"]
+Start = Literal["best", "ols", "zero", "nuclear"]
 _BIAS_CORRECTIONS = ("analytic", "dynamic", "jackknife")
-_STARTS = ("best", "ols", "zero")
+_STARTS = ("best", "ols", "zero", "nuclear")
 # Fewest effective units or periods behind a β for a bias correction. Net of
 # time effects, a unit-specific control is that unit against the reference
 # unit: at most 2. Pairs of units give about 4 (2.4 at least in 200 draws of
@@ -75,9 +80,12 @@ class LinearIFE:
         Remark 6), and the truncation of the dynamic term. 0 assumes none.
     start
         Starting ``β``: ``"ols"`` (pooled least squares), ``"zero"`` (factors
-        of ``Y`` first), ``"best"`` (both, keep the lower SSR), or an array.
-        The objective is not convex; ``"best"`` avoids the local optimum
-        pooled OLS falls into when ``X`` loads heavily on the factors.
+        of ``Y`` first), ``"best"`` (both, keep the lower SSR), ``"nuclear"``
+        (nuclear norm regression, Moon & Weidner 2018), or an array. The
+        objective is not convex; ``"best"`` avoids the local optimum pooled
+        OLS falls into when ``X`` loads heavily on the factors, and
+        ``"nuclear"`` does not (``docs/linear_ife.md`` §2.5). The nuclear
+        start ignores weights.
     max_iter
         Maximum number of solver sweeps (one ``β`` update each, counting
         SQUAREM's extrapolated sweeps).
@@ -247,15 +255,20 @@ class LinearIFE:
 
     def _solve(self, panel: PanelData) -> LSFit:
         """Run the solver from each start and keep the lowest (weighted) SSR."""
-        if isinstance(self.start, str):
+        sample = Sample(panel.y, panel.X, panel.cells, panel.shape, panel.weights)
+        if not isinstance(self.start, str):
+            starts = [np.asarray(self.start, dtype=float)]
+        elif not (self.n_factors and panel.n_covariates):
+            starts = [None]  # nothing to choose between
+        elif self.start == "nuclear":
+            nuclear = nuclear_norm_regression(
+                sample, **self._effects(), tol=self.tol, max_iter=self.max_iter
+            )
+            starts = [nuclear.beta]
+        else:
             zero = np.zeros(panel.n_covariates)
             starts = {"ols": [None], "zero": [zero], "best": [None, zero]}[self.start]
-            if not (self.n_factors and panel.n_covariates):
-                starts = [None]  # nothing to choose between
-        else:
-            starts = [np.asarray(self.start, dtype=float)]
         weights = np.ones(panel.n_obs) if panel.weights is None else panel.weights
-        sample = Sample(panel.y, panel.X, panel.cells, panel.shape, panel.weights)
         fits = [
             iterative_least_squares(
                 sample,

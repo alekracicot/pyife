@@ -13,6 +13,8 @@ Three things keep a sweep cheap. The factor step starts from the previous
 factors and takes a few subspace steps instead of a full SVD. β comes from a
 projector computed once. And there is one loop, not one per β step.
 
+:func:`nuclear_norm_regression` runs them with :func:`soft_thresholded`.
+
 This module only solves for the point estimate. Standard errors and bias
 corrections live in :mod:`pyife.covariance` and :mod:`pyife.linear.bias`.
 The algorithm, with pseudocode and references, is in ``docs/linear_ife.md``.
@@ -25,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import integrate, optimize
 
 from pyife.projection import Projection, project_out, with_ones
 
@@ -132,6 +135,28 @@ def principal_components(n_factors: int) -> LowRankStep:
         grid: np.ndarray, start: np.ndarray | None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         return factor_step(grid, n_factors, start)
+
+    return step
+
+
+def soft_thresholded(threshold: float) -> LowRankStep:
+    """Return the low-rank step of nuclear norm regression.
+
+    The step shrinks every singular value of the grid by ``threshold`` and
+    drops those that reach zero: the minimizer of
+    ``½ ||grid - Γ||² + threshold ||Γ||_*`` (Mazumder, Hastie & Tibshirani
+    2010, Lemma 1). The rank is set by the threshold. The step ignores its
+    warm start and returns every singular value of the grid.
+    """
+
+    def step(
+        grid: np.ndarray, start: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        left, singular_values, vt = np.linalg.svd(grid, full_matrices=False)
+        shrunk = np.maximum(singular_values - threshold, 0.0)
+        rank = int(np.count_nonzero(shrunk))
+        factors, loadings = _normalized(left[:, :rank], shrunk[:rank], vt[:rank].T)
+        return factors, loadings, singular_values
 
     return step
 
@@ -366,6 +391,7 @@ def _complete_least_squares(
     tol: float,
     max_iter: int,
     start: np.ndarray | None,
+    penalty: float = 0.0,
 ) -> LSFit:
     """Bai's iteration on a complete panel, after the within transform.
 
@@ -384,6 +410,7 @@ def _complete_least_squares(
         tol=tol,
         max_iter=max_iter,
         start=start,
+        penalty=penalty,
     )
     level, unit_fe, time_fe = _additive_effects(
         sample, fit.beta, unit=unit, time=time, intercept=intercept
@@ -401,6 +428,7 @@ def _em_least_squares(
     tol: float,
     max_iter: int,
     start: np.ndarray | None,
+    penalty: float = 0.0,
 ) -> LSFit:
     """EM least squares: fill the missing cells with the fit, refit, then β.
 
@@ -410,6 +438,9 @@ def _em_least_squares(
     grid (:func:`_fit_completed`), and takes β by least squares on ``Y - G``.
     This is the update `xtife` uses for an incomplete panel. On a complete
     panel nothing is filled.
+
+    ``penalty`` adds ``2 penalty ||λ'f||_*`` to the SSR that SQUAREM checks,
+    the objective of a :func:`soft_thresholded` step with that threshold.
     """
     outcome, covariates = sample.y, sample.X
     cells, shape = sample.cells, sample.shape
@@ -432,7 +463,16 @@ def _em_least_squares(
         beta = project @ (outcome - effects.fitted.flat[cells])
         return np.concatenate([beta, effects.fitted.ravel()])
 
-    objective = _observed_ssr(outcome, covariates, cells, k)
+    def objective(state: np.ndarray) -> float:
+        resid = outcome - covariates @ state[:k] - state[k:][cells]
+        value = float(resid @ resid)
+        if penalty:
+            grid = state[k:].reshape(shape)
+            *_, additive = _grid_means(grid, **effects_of)
+            interactive = grid - additive
+            value += 2 * penalty * float(np.linalg.svd(interactive, compute_uv=False).sum())
+        return value
+
     # Stop on β and the fit of observed cells. Imputed cells can drift along
     # a factor that only fits noise long after the estimate has settled.
     complete = cells.size == shape[0] * shape[1]
@@ -455,6 +495,98 @@ def _em_least_squares(
         n_iter=n_iter,
         converged=converged,
     )
+
+
+def nuclear_norm_regression(
+    sample: Sample,
+    *,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    tol: float,
+    max_iter: int,
+    threshold: float | None = None,
+    start: np.ndarray | None = None,
+) -> LSFit:
+    """Fit ``Y = μ + Xβ + α_i + γ_t + Γ + ε`` with a nuclear norm penalty on ``Γ``.
+
+    Minimizes ``½ Σ (Y - μ - Xβ - α - γ - Γ)² + threshold ||Γ||_*`` over the
+    observed cells (Moon & Weidner 2018). It is convex, and the threshold
+    sets the rank of ``Γ``. The penalty shrinks ``Γ``, so β is biased: a
+    start, not an estimate. Weights are ignored. See ``docs/linear_ife.md``
+    §2.5.
+
+    Parameters
+    ----------
+    sample
+        The observed cells.
+    threshold
+        The penalty, in the units of ``Y``. None uses :func:`nuclear_threshold`.
+    unit, time, intercept
+        Include additive unit effects, time effects, and a grand mean.
+    tol, max_iter
+        As in :func:`iterative_least_squares`.
+    start
+        Starting ``β``. None starts from pooled least squares.
+
+    Returns
+    -------
+    LSFit
+        ``factors`` and ``loadings`` hold ``Γ``, with as many columns as its rank.
+    """
+    if threshold is None:
+        threshold = nuclear_threshold(sample, unit=unit, time=time, intercept=intercept)
+    complete = sample.cells.size == sample.shape[0] * sample.shape[1]
+    return _with_level_regressor(
+        _complete_least_squares if complete else _em_least_squares,
+        sample,
+        low_rank=soft_thresholded(threshold),
+        penalty=threshold,
+        unit=unit,
+        time=time,
+        intercept=intercept or unit or time,
+        tol=tol,
+        max_iter=max_iter,
+        start=start,
+    )
+
+
+def nuclear_threshold(sample: Sample, *, unit: bool, time: bool, intercept: bool) -> float:
+    """Default penalty for :func:`nuclear_norm_regression`: ``σ̂ (√N + √T)``.
+
+    ``σ (√N + √T)`` is about the largest singular value of ``N × T`` noise
+    with standard deviation ``σ``, so this threshold removes the noise and
+    keeps what stands above it. ``σ̂`` comes from the median singular value
+    of the pooled least-squares residual grid, zero at missing cells, scaled
+    by the Marchenko–Pastur median (Gavish & Donoho 2014). The median
+    sits in the bulk of the noise, so a few factors barely move it.
+    """
+    ols = iterative_least_squares(
+        dataclasses.replace(sample, weights=None),
+        n_factors=0,
+        unit=unit,
+        time=time,
+        intercept=intercept,
+        tol=1.0,
+        max_iter=1,
+    )
+    singular_values = ols.singular_values
+    small, large = sorted(sample.shape)
+    sigma = np.median(singular_values) / np.sqrt(large * _marchenko_pastur_median(small / large))
+    return float(sigma * (np.sqrt(small) + np.sqrt(large)))
+
+
+def _marchenko_pastur_median(ratio: float) -> float:
+    """Median of the Marchenko–Pastur law with aspect ratio ``ratio`` ≤ 1 and unit variance."""
+    lower, upper = (1 - np.sqrt(ratio)) ** 2, (1 + np.sqrt(ratio)) ** 2
+
+    def density(x: float) -> float:
+        return np.sqrt((upper - x) * (x - lower)) / (2 * np.pi * ratio * x)
+
+    def above_half(m: float) -> float:
+        return integrate.quad(density, lower, m)[0] - 0.5
+
+    return float(optimize.brentq(above_half, lower, upper))
 
 
 def _weighted_least_squares(
@@ -625,18 +757,6 @@ def _checked_start(start: np.ndarray, k: int) -> np.ndarray:
     return beta
 
 
-def _observed_ssr(
-    outcome: np.ndarray, covariates: np.ndarray, cells: np.ndarray, k: int
-) -> Callable[[np.ndarray], float]:
-    """Objective of a ``(β, grid)`` state: the SSR on the observed cells."""
-
-    def objective(state: np.ndarray) -> float:
-        resid = outcome - covariates @ state[:k] - state[k:][cells]
-        return float(resid @ resid)
-
-    return objective
-
-
 def _projector(covariates: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
     """``(K, n_obs)`` matrix ``P`` with ``β̂ = P y``: (weighted) least squares on ``covariates``."""
     if covariates.shape[1] == 0:
@@ -715,14 +835,7 @@ def _fit_completed(
     time mean minus the grand mean. Without a level, nothing is removed.
     ``start`` warm-starts the low-rank step.
     """
-    level = float(grid.mean()) if intercept else 0.0
-    unit_fe = grid.mean(axis=1) - level if unit else None
-    time_fe = grid.mean(axis=0) - level if time else None
-    additive = np.full(grid.shape, level)
-    if unit_fe is not None:
-        additive += unit_fe[:, None]
-    if time_fe is not None:
-        additive += time_fe[None, :]
+    level, unit_fe, time_fe, additive = _grid_means(grid, unit=unit, time=time, intercept=intercept)
     factors, loadings, singular_values = low_rank(grid - additive, start)
     return _Effects(
         fitted=additive + loadings @ factors.T,
@@ -733,6 +846,21 @@ def _fit_completed(
         unit_fe=unit_fe,
         time_fe=time_fe,
     )
+
+
+def _grid_means(
+    grid: np.ndarray, *, unit: bool, time: bool, intercept: bool
+) -> tuple[float, np.ndarray | None, np.ndarray | None, np.ndarray]:
+    """Grand mean, unit and time effects of a full grid, and their sum on the grid."""
+    level = float(grid.mean()) if intercept else 0.0
+    unit_fe = grid.mean(axis=1) - level if unit else None
+    time_fe = grid.mean(axis=0) - level if time else None
+    additive = np.full(grid.shape, level)
+    if unit_fe is not None:
+        additive += unit_fe[:, None]
+    if time_fe is not None:
+        additive += time_fe[None, :]
+    return level, unit_fe, time_fe, additive
 
 
 def _additive_effects(

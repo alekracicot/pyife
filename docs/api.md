@@ -99,7 +99,7 @@ LinearIFE(
     cov_kwds=None,             # e.g. {"groups": "route"}, {"groups": ["route", "week"]}, {"maxlags": 4}, {"reps": 199}
     bias_correction=None,      # None | "analytic" | "dynamic" | "jackknife"
     bias_lags=0,               # serial correlation lags in the analytic correction
-    start="best",              # "best" | "ols" | "zero" | array: starting β
+    start="best",              # "best" | "ols" | "zero" | "nuclear" | array: starting β
     max_iter=1000,             # most solver sweeps
     tol=1e-8,                  # stop when a sweep moves β and the fit by less
     random_state=None,         # default bootstrap seed
