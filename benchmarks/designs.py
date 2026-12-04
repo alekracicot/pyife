@@ -5,12 +5,14 @@ Every design changes one or two things relative to ``baseline``: a balanced
 that loads on the factor (``x_loading = 1``), so ignoring the factors biases
 ``beta``.
 
-``standard``, the default run, picks 16 designs across the groups, one per
+``standard``, the default run, picks 18 designs across the groups, one per
 thing that can go wrong.
 ``core`` holds the designs for point estimates. ``inference`` adds designs
 for the bias corrections and standard errors: heteroskedastic noise that
 creates Bai's (2009) bias terms ``B / N`` and ``C / T``, and serially
-correlated noise that needs clustered standard errors.
+correlated noise that needs clustered standard errors. ``solver`` holds the
+designs where the factor structure is hard to find: a weak factor, a wrong
+``R``, many factors, and a slope per unit.
 """
 
 from __future__ import annotations
@@ -154,7 +156,34 @@ _FEATURES = (
     ),
 )
 
-DESIGNS: dict[str, Design] = {design.name: design for design in (*_CORE, *_INFERENCE, *_FEATURES)}
+_SOLVER = (
+    _design(
+        "weak_factor",
+        "R = 2, second factor at 0.3 strength, near the noise: LS blends it with noise, "
+        "bias about 0.4 SD, coverage about 0.88; start='best' still finds the lowest SSR",
+        r=2,
+        factor_strength=0.3,
+    ),
+    _design(
+        "r_over",
+        "baseline's draws, every estimator fits R = 2: LS stays consistent (Moon & Weidner "
+        "2015), its RMSE and SE/SD a few percent worse; the jackknife SE is too small",
+        fit_r=2,
+    ),
+    _design("r4", "Four factors, 60 × 60: LS converges, unbiased, and covers", n=60, t=60, r=4),
+    _design(
+        "unit_slopes",
+        "x1's slope differs by unit (SD 0.5), fitted as N columns x1 · 1{unit}: nonrobust SEs "
+        "cover x1_mean and x1_unit (pooled); HC1 runs short, cluster collapses (one cluster "
+        "per slope); the corrections refuse",
+        unit_slope_sd=0.5,
+        additive_unit_fe=True,
+    ),
+)
+
+DESIGNS: dict[str, Design] = {
+    design.name: design for design in (*_CORE, *_INFERENCE, *_FEATURES, *_SOLVER)
+}
 
 SUITES: dict[str, tuple[str, ...]] = {
     # The default run: one design per thing that can go wrong, in about a minute.
@@ -175,10 +204,13 @@ SUITES: dict[str, tuple[str, ...]] = {
         "mnar",
         "level",
         "level_miss20",
+        "weak_factor",
+        "r_over",
     ),
     "smoke": ("baseline", "twoway_fe", "miss20_twoway"),
     "core": tuple(design.name for design in _CORE),
     "inference": ("baseline", *(design.name for design in _INFERENCE)),
     "features": ("baseline", *(design.name for design in _FEATURES)),
+    "solver": ("baseline", "strong_x", *(design.name for design in _SOLVER)),
     "all": tuple(DESIGNS),
 }

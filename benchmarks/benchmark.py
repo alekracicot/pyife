@@ -84,10 +84,14 @@ RESULT_COLUMNS = [
 
 @dataclass
 class Estimate:
-    """One estimator's fit of one draw, in the design's covariate order."""
+    """One estimator's fit of one draw, in the design's covariate order.
+
+    ``cov`` is the full covariance of ``beta_hat``; only pyife fits carry it.
+    """
 
     beta_hat: np.ndarray | None
     se: np.ndarray | None = None
+    cov: np.ndarray | None = None
     converged: bool = False
     n_iter: float | None = None
     seconds: float | None = None
@@ -108,13 +112,17 @@ def applies(name: str, dgp: LinearIFEDGP) -> bool:
     The analytic corrections and the R packages take no weights, dropping
     the weights matters only when there are some, and the dynamic
     correction is for a lagged outcome. Both corrections refuse unit trends
-    (tested in ``tests/test_linear_bias.py``).
+    and unit slopes, since each unit's control or slope rests on one unit
+    (tested in ``tests/test_linear_bias.py``). The R estimators skip unit
+    slopes: their N slopes are scored through the covariance, which R does
+    not return.
     """
     weighted = dgp.cell_hetero > 0
-    if name in ("linear_ife_bc", "linear_ife_jk") and dgp.trend_group == 1:
+    per_unit = dgp.trend_group == 1 or dgp.unit_slope_sd > 0
+    if name in ("linear_ife_bc", "linear_ife_jk") and per_unit:
         return False
     if name in R_ESTIMATORS:
-        return not weighted
+        return not weighted and not dgp.unit_slope_sd
     if name == "linear_ife_unweighted":
         return weighted
     if name == "linear_ife_dyn":
@@ -138,7 +146,7 @@ def fit_linear_ife(
         spec = dataclasses.replace(panel.spec, weights=None)
         panel = PanelData(panel.frame, **dataclasses.asdict(spec))
     estimator = LinearIFE(
-        n_factors=world.dgp.r,
+        n_factors=world.dgp.n_factors,
         additive_unit_fe=world.dgp.additive_unit_fe,
         additive_time_fe=world.dgp.additive_time_fe,
         tol=tol,
@@ -154,6 +162,7 @@ def fit_linear_ife(
     estimate = Estimate(
         beta_hat=result.params.to_numpy(),
         se=_bse(result),
+        cov=result.cov,
         converged=result.converged,
         n_iter=float(result.n_iter),
         seconds=time.perf_counter() - started,
@@ -169,11 +178,14 @@ def cov_variant(base: tuple[Estimate, IFEResults | None], name: str) -> Estimate
     cov_type, cov_kwds = COV_VARIANTS[name]
     started = time.perf_counter()
     try:
-        se = _bse(result.get_robustcov_results(cov_type, **cov_kwds))
+        robust = result.get_robustcov_results(cov_type, **cov_kwds)
     except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
         return _failure(str(exc))
     return dataclasses.replace(
-        estimate, se=se, seconds=estimate.seconds + time.perf_counter() - started
+        estimate,
+        se=_bse(robust),
+        cov=robust.cov,
+        seconds=estimate.seconds + time.perf_counter() - started,
     )
 
 
@@ -209,7 +221,7 @@ def fit_r(name: str, worlds: Sequence[SimulatedPanel], tol: float, max_iter: int
             "--time", spec.time,
             "--outcome", spec.outcome,
             "--covariates", ",".join(names),
-            "--r", str(first.dgp.r),
+            "--r", str(first.dgp.n_factors),
             "--force", first.force(),
             "--tol", str(tol),
             "--max-iter", str(max_iter),
@@ -263,9 +275,26 @@ def r_versions(packages: Sequence[str]) -> dict[str, str]:
 # Running designs
 # ----------------------------------------------------------------------
 def result_rows(world: SimulatedPanel, rep: int, estimator: str, fit: Estimate) -> list[dict]:
-    """One record per coefficient."""
+    """One record per coefficient.
+
+    With unit slopes, the N slopes on ``x1`` give two coefficients:
+    ``x1_mean``, their average, with SE ``sqrt(a'Va)`` for ``a = 1/N``; and
+    ``x1_unit``, one record per unit under one name, so the report pools
+    their coverage.
+    """
+    names = list(world.covariate_names)
+    truth, beta_hat, se = world.beta, fit.beta_hat, fit.se
+    if world.dgp.unit_slope_sd:
+        n, k = world.dgp.n, truth.size
+        a = np.r_[np.full(n, 1 / n), np.zeros(k - n)]
+        names = ["x1_mean", *["x1_unit"] * n, *names[n:]]
+        truth = np.r_[a @ truth, truth]
+        if beta_hat is not None:
+            beta_hat = np.r_[a @ beta_hat[:k], beta_hat]
+        if se is not None:
+            se = np.r_[np.sqrt(a @ fit.cov[:k, :k] @ a), se]
     rows = []
-    for j, name in enumerate(world.covariate_names):
+    for j, name in enumerate(names):
         rows.append(
             {
                 "design": world.dgp.name,
@@ -273,9 +302,9 @@ def result_rows(world: SimulatedPanel, rep: int, estimator: str, fit: Estimate) 
                 "seed": world.seed,
                 "estimator": estimator,
                 "coef": name,
-                "beta_true": float(world.beta[j]),
-                "beta_hat": None if fit.beta_hat is None else float(fit.beta_hat[j]),
-                "se": None if fit.se is None else float(fit.se[j]),
+                "beta_true": float(truth[j]),
+                "beta_hat": None if beta_hat is None else float(beta_hat[j]),
+                "se": None if se is None else float(se[j]),
                 "converged": fit.converged and fit.beta_hat is not None,
                 "n_iter": fit.n_iter,
                 "seconds": fit.seconds,
@@ -390,7 +419,7 @@ def design_table(designs: Sequence[Design]) -> pd.DataFrame:
                 "n": dgp.n,
                 "t": dgp.t - lagged,
                 "r": dgp.r,
-                "k": len(dgp.beta) + lagged,
+                "k": len(dgp.beta) + lagged + (dgp.n - 1 if dgp.unit_slope_sd else 0),
                 "x_loading": dgp.x_loading,
                 "x_unit_loading": dgp.x_unit_loading,
                 "x_time_loading": dgp.x_time_loading,
@@ -401,6 +430,9 @@ def design_table(designs: Sequence[Design]) -> pd.DataFrame:
                 "cell_hetero": dgp.cell_hetero,
                 "lag_y": dgp.lag_y,
                 "missing_on_shock": dgp.missing_on_shock,
+                "factor_strength": dgp.factor_strength or 0.0,
+                "fit_r": dgp.fit_r or 0,
+                "unit_slope_sd": dgp.unit_slope_sd,
                 "missing_rate": dgp.missing_rate,
                 "effects": "+".join(effects) or "none",
                 "note": design.note,
