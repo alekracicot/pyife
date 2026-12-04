@@ -6,6 +6,9 @@ the residual. With missing cells or weights, regressions of each unit and
 each period on its own observed cells instead. Each is one sweep of a map,
 iterated to its fixed point with SQUAREM.
 
+The complete and EM paths take the low-rank step as a parameter
+(:data:`LowRankStep`).
+
 Three things keep a sweep cheap. The factor step starts from the previous
 factors and takes a few subspace steps instead of a full SVD. β comes from a
 projector computed once. And there is one loop, not one per β step.
@@ -23,12 +26,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from pyife.projection import Projection, project_out
+from pyife.projection import Projection, project_out, with_ones
 
 # Warm-started factor step: subspace steps until the basis moves less than
 # _SUBSPACE_TOL, else a full SVD. Near the fixed point one or two steps do.
 _SUBSPACE_TOL = 1e-10
 _SUBSPACE_STEPS = 10
+
+# A low-rank step maps a complete (N, T) grid and a warm start (the factors
+# of the last call, or None) to (factors, loadings, singular values), as
+# factor_step does. Called with None it returns every singular value.
+LowRankStep = Callable[[np.ndarray, np.ndarray | None], tuple[np.ndarray, np.ndarray, np.ndarray]]
 
 
 @dataclass(frozen=True)
@@ -117,6 +125,17 @@ def factor_step(
     return factors, loadings, singular_values
 
 
+def principal_components(n_factors: int) -> LowRankStep:
+    """Return the low-rank step of least squares: :func:`factor_step` with ``R`` fixed."""
+
+    def step(
+        grid: np.ndarray, start: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return factor_step(grid, n_factors, start)
+
+    return step
+
+
 def _normalized(
     left: np.ndarray, singular_values: np.ndarray, right: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -194,7 +213,6 @@ def iterative_least_squares(
     """
     intercept = intercept or unit or time
     settings = {
-        "n_factors": n_factors,
         "unit": unit,
         "time": time,
         "intercept": intercept,
@@ -209,28 +227,39 @@ def iterative_least_squares(
         # factors are weakly identified (docs/linear_ife.md §2.3).
         sample = dataclasses.replace(sample, weights=np.ones(sample.y.size))
     if sample.weights is not None:
-        return _weighted_least_squares(sample, **settings)
-    if intercept and not (unit or time):
-        return _with_level_regressor(sample, **settings)
-    return _complete_least_squares(sample, **settings)
+        return _weighted_least_squares(sample, n_factors=n_factors, **settings)
+    if not n_factors:
+        return _with_level_regressor(_within_least_squares, sample, **settings)
+    low_rank = principal_components(n_factors)
+    return _with_level_regressor(_complete_least_squares, sample, low_rank=low_rank, **settings)
 
 
-def _with_level_regressor(sample: Sample, *, start: np.ndarray | None, **settings) -> LSFit:
-    """Fit a lone level ``μ`` as one more regressor, a column of ones.
+def _with_level_regressor(
+    solve: Callable[..., LSFit],
+    sample: Sample,
+    *,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    start: np.ndarray | None,
+    **settings,
+) -> LSFit:
+    """Run ``solve``, fitting a lone level ``μ`` as a column of ones.
 
     "Constant plus rank R" is not "remove the mean, then rank R": the mean of
     ``λ'f`` need not be zero, and removing it raises its rank. Fitting ``μ``
     beside ``β`` given the factors, and the factors given both, keeps every
     block exact, so each sweep lowers the SSR and the fixed point is least
-    squares for the model (Bai 2009, eq. (1) with a level).
+    squares for the model (Bai 2009, eq. (1) with a level). With unit or time
+    effects, or no level, ``solve`` runs as is.
     """
-    ones = np.ones((sample.y.size, 1))
-    augmented = dataclasses.replace(sample, X=np.column_stack([sample.X, ones]))
+    if unit or time or not intercept:
+        return solve(sample, unit=unit, time=time, intercept=intercept, start=start, **settings)
+    augmented = dataclasses.replace(sample, X=with_ones(sample.X, True))
     if start is not None:
         start = _checked_start(start, sample.X.shape[1])
         start = np.r_[start, np.mean(sample.y - sample.X @ start)]
-    settings["intercept"] = False
-    fit = _complete_least_squares(augmented, start=start, **settings)
+    fit = solve(augmented, unit=False, time=False, intercept=False, start=start, **settings)
     return dataclasses.replace(fit, beta=fit.beta[:-1], intercept=float(fit.beta[-1]))
 
 
@@ -289,10 +318,9 @@ def accelerated_fixed_point(
                 return state, n_steps, False
 
 
-def _complete_least_squares(
+def _within_least_squares(
     sample: Sample,
     *,
-    n_factors: int,
     unit: bool,
     time: bool,
     intercept: bool,
@@ -300,43 +328,17 @@ def _complete_least_squares(
     max_iter: int,
     start: np.ndarray | None,
 ) -> LSFit:
-    """Bai's iteration after demeaning: a complete panel, or no factors.
+    """No factors: least squares after the within transform, with no iteration.
 
-    The state is ``(β, λ'f)``. A sweep takes the factors of ``Y - Xβ`` and
-    then β by least squares on ``Y - λ'f``.
+    ``tol``, ``max_iter`` and ``start`` are unused; the signature matches the
+    other paths.
     """
     outcome, covariates = _estimation_sample(sample, unit=unit, time=time, intercept=intercept)
-    cells, shape = sample.cells, sample.shape
-    project = _projector(covariates)
-    # Without factors there is nothing to iterate: least squares is the answer.
-    beta = _starting_beta(project, outcome, start if n_factors else None)
-    k = beta.size
-
-    def residual_grid(beta: np.ndarray) -> np.ndarray:
-        grid = np.zeros(shape)
-        grid.flat[cells] = outcome - covariates @ beta
-        return grid
-
-    warm = None  # factors of the last sweep
-
-    def step(state: np.ndarray) -> np.ndarray:
-        nonlocal warm
-        factors, loadings, _ = factor_step(residual_grid(state[:k]), n_factors, warm)
-        warm = factors
-        interactive = loadings @ factors.T
-        return np.concatenate([project @ (outcome - interactive.flat[cells]), interactive.ravel()])
-
-    n_iter, converged = 0, True
-    if n_factors:
-        state = np.concatenate([beta, np.zeros(shape).ravel()])
-        objective = _observed_ssr(outcome, covariates, cells, k)
-        state, n_iter, converged = accelerated_fixed_point(
-            step, objective, state, tol=tol, max_iter=max_iter
-        )
-        beta = state[:k]
-
-    factors, loadings, singular_values = factor_step(residual_grid(beta), n_factors)
-    interactive = loadings @ factors.T
+    beta = _projector(covariates) @ outcome
+    resid = outcome - covariates @ beta
+    residual = np.zeros(sample.shape)
+    residual.flat[sample.cells] = resid
+    factors, loadings, singular_values = factor_step(residual, 0)
     level, unit_fe, time_fe = _additive_effects(
         sample, beta, unit=unit, time=time, intercept=intercept
     )
@@ -347,17 +349,17 @@ def _complete_least_squares(
         intercept=level,
         unit_fe=unit_fe,
         time_fe=time_fe,
-        resid=outcome - covariates @ beta - interactive.flat[cells],
+        resid=resid,
         singular_values=singular_values,
-        n_iter=n_iter,
-        converged=converged,
+        n_iter=0,
+        converged=True,
     )
 
 
-def _em_least_squares(
+def _complete_least_squares(
     sample: Sample,
     *,
-    n_factors: int,
+    low_rank: LowRankStep,
     unit: bool,
     time: bool,
     intercept: bool,
@@ -365,20 +367,56 @@ def _em_least_squares(
     max_iter: int,
     start: np.ndarray | None,
 ) -> LSFit:
-    """EM least squares with missing cells and factors.
+    """Bai's iteration on a complete panel, after the within transform.
+
+    This is :func:`_em_least_squares` on the demeaned panel with no effects
+    left: no cell is missing, so a sweep is the low-rank step of ``Y - Xβ``
+    and then β by least squares on ``Y - λ'f``.
+    """
+    outcome, covariates = _estimation_sample(sample, unit=unit, time=time, intercept=intercept)
+    within = Sample(outcome, covariates, sample.cells, sample.shape)
+    fit = _em_least_squares(
+        within,
+        low_rank=low_rank,
+        unit=False,
+        time=False,
+        intercept=False,
+        tol=tol,
+        max_iter=max_iter,
+        start=start,
+    )
+    level, unit_fe, time_fe = _additive_effects(
+        sample, fit.beta, unit=unit, time=time, intercept=intercept
+    )
+    return dataclasses.replace(fit, intercept=level, unit_fe=unit_fe, time_fe=time_fe)
+
+
+def _em_least_squares(
+    sample: Sample,
+    *,
+    low_rank: LowRankStep,
+    unit: bool,
+    time: bool,
+    intercept: bool,
+    tol: float,
+    max_iter: int,
+    start: np.ndarray | None,
+) -> LSFit:
+    """EM least squares: fill the missing cells with the fit, refit, then β.
 
     The state is ``(β, G)``, with ``G = μ + α + γ + λ'f`` on the full grid.
     A sweep fills the grid with ``Y - Xβ`` on the observed cells and ``G`` on
-    the missing ones, refits μ, α, γ, and λ'f on the filled grid
-    (:func:`_fit_completed`), and takes β by least squares on ``Y - G``. This
-    is the update `xtife` uses for an incomplete panel.
+    the missing ones, refits μ, α, γ, and the low-rank term on the filled
+    grid (:func:`_fit_completed`), and takes β by least squares on ``Y - G``.
+    This is the update `xtife` uses for an incomplete panel. On a complete
+    panel nothing is filled.
     """
     outcome, covariates = sample.y, sample.X
     cells, shape = sample.cells, sample.shape
     project = _projector(covariates)
     beta = _starting_beta(project, outcome, start)
     k = beta.size
-    effects_of = {"unit": unit, "time": time, "intercept": intercept, "n_factors": n_factors}
+    effects_of = {"unit": unit, "time": time, "intercept": intercept}
 
     def filled(state: np.ndarray) -> np.ndarray:
         grid = state[k:].reshape(shape).copy()
@@ -389,7 +427,7 @@ def _em_least_squares(
 
     def step(state: np.ndarray) -> np.ndarray:
         nonlocal warm
-        effects = _fit_completed(filled(state), **effects_of, start=warm)
+        effects = _fit_completed(filled(state), low_rank, **effects_of, start=warm)
         warm = effects.factors
         beta = project @ (outcome - effects.fitted.flat[cells])
         return np.concatenate([beta, effects.fitted.ravel()])
@@ -397,13 +435,14 @@ def _em_least_squares(
     objective = _observed_ssr(outcome, covariates, cells, k)
     # Stop on β and the fit of observed cells. Imputed cells can drift along
     # a factor that only fits noise long after the estimate has settled.
-    watch = np.concatenate([np.arange(k), k + cells])
+    complete = cells.size == shape[0] * shape[1]
+    watch = None if complete else np.concatenate([np.arange(k), k + cells])
     state = np.concatenate([beta, np.zeros(shape).ravel()])
     state, n_iter, converged = accelerated_fixed_point(
         step, objective, state, tol=tol, max_iter=max_iter, watch=watch
     )
     beta = state[:k]
-    effects = _fit_completed(filled(state), **effects_of)
+    effects = _fit_completed(filled(state), low_rank, **effects_of)
     return LSFit(
         beta=beta,
         loadings=effects.loadings,
@@ -662,19 +701,19 @@ class _Effects:
 
 def _fit_completed(
     grid: np.ndarray,
+    low_rank: LowRankStep,
     *,
     unit: bool,
     time: bool,
     intercept: bool,
-    n_factors: int,
     start: np.ndarray | None = None,
 ) -> _Effects:
-    """Means of a completed grid, then principal components of what remains.
+    """Means of a completed grid, then the low-rank step on what remains.
 
     The means run over every cell, including the ones just filled in. A unit
     effect is the unit mean minus the grand mean, and a time effect is the
     time mean minus the grand mean. Without a level, nothing is removed.
-    ``start`` warm-starts the factor step.
+    ``start`` warm-starts the low-rank step.
     """
     level = float(grid.mean()) if intercept else 0.0
     unit_fe = grid.mean(axis=1) - level if unit else None
@@ -684,7 +723,7 @@ def _fit_completed(
         additive += unit_fe[:, None]
     if time_fe is not None:
         additive += time_fe[None, :]
-    factors, loadings, singular_values = factor_step(grid - additive, n_factors, start)
+    factors, loadings, singular_values = low_rank(grid - additive, start)
     return _Effects(
         fitted=additive + loadings @ factors.T,
         factors=factors,

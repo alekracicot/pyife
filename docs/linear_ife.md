@@ -104,8 +104,8 @@ minimizes the same SSR and reaches the same estimate (tests), but when the
 factors are weakly identified each sweep corrects only a small part of the
 filled cells. On the benchmark's hardest draws EM needed over 100,000
 sweeps where these regressions needed a few hundred.
-[`_em_least_squares`](../src/pyife/linear/solver.py) stays as the test
-reference.
+[`_em_least_squares`](../src/pyife/linear/solver.py) runs the complete
+path (2.4) and stays the test reference for missing cells.
 
 ### 2.4 Factor step
 
@@ -123,6 +123,11 @@ fix signs: the largest |F[:, r]| is positive
 
 Near convergence one or two power steps replace a full SVD. The final fit
 always uses the full SVD.
+
+The complete path (2.2) is the EM sweep on the demeaned panel, where no cell
+is missing. Both take the low-rank step as a parameter; least squares passes
+this one with $R$ fixed
+([`principal_components`](../src/pyife/linear/solver.py)).
 
 ### 2.5 Acceleration, stopping, starts
 
