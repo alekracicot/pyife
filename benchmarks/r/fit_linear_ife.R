@@ -1,9 +1,9 @@
 # Fit every replication of one design with one R estimator. Write a CSV.
 #
 # Usage:
-#   Rscript fit_linear_ife.R --estimator xtife|xtife_bc|fect --data panels.csv --out fits.csv \
-#     --unit i --time t --outcome y --covariates x1,x2 \
-#     --r 2 --force none --tol 1e-8 --max-iter 1000
+#   Rscript fit_linear_ife.R --estimator xtife|xtife_bc|fect|fect_mc --data panels.csv \
+#     --out fits.csv --unit i --time t --outcome y --covariates x1,x2 \
+#     --r 2 --force none --tol 1e-8 --max-iter 1000 [--lambda 0.01,0.02]
 #
 # panels.csv stacks all replications, with a `rep` column. fits.csv has one row
 # per replication and coefficient:
@@ -14,7 +14,9 @@
 # homoskedastic standard error. xtife_bc returns the bias-corrected coefficient
 # (bias_corr = TRUE) and the robust (HC1) standard error. Complete panels use
 # ife(); panels with missing cells use ife_unbalanced(). fect::interFE picks
-# its own unbalanced path and returns the point estimate only.
+# its own unbalanced path and returns the point estimate only. fect_mc is
+# fect's matrix completion (method = "mc"): the nuclear norm fit at the given
+# lambda, one per replication, point estimate only.
 
 options(warn = 1)
 
@@ -76,6 +78,24 @@ fit_fect <- function(sub, formula, index, opt, balanced) {
     formula = formula, data = sub, index = index, r = opt$r, force = opt$force,
     se = FALSE, tol = opt$tol, max_iteration = opt$max_iter
   )
+  fect_result(fit, opt)
+}
+
+fit_fect_mc <- function(sub, formula, index, opt, balanced) {
+  # fect needs a treated cell. The last row is treated, which drops it from
+  # the fit: one cell fewer than pyife's nuclear_norm. min.T0 = 1 keeps that
+  # unit even when it has fewer than fect's default five untreated periods.
+  sub$fect_treated <- 0
+  sub$fect_treated[nrow(sub)] <- 1
+  fit <- fect::fect(
+    formula = stats::update(formula, . ~ fect_treated + .), data = sub, index = index,
+    method = "mc", lambda = opt$lambda, CV = FALSE, force = opt$force, se = FALSE,
+    min.T0 = 1, tol = opt$tol, max.iteration = opt$max_iter
+  )
+  fect_result(fit, opt)
+}
+
+fect_result <- function(fit, opt) {
   # fect returns its iteration count but no convergence flag: it stopped
   # early exactly when the count is below the cap.
   n_iter <- first_present(fit, c("niter", "n_iter"))
@@ -100,7 +120,7 @@ missing <- setdiff(required, names(opt))
 if (length(missing) > 0L) {
   stop("Missing arguments: ", paste(missing, collapse = ", "))
 }
-packages <- c(xtife = "xtife", xtife_bc = "xtife", fect = "fect")
+packages <- c(xtife = "xtife", xtife_bc = "xtife", fect = "fect", fect_mc = "fect")
 if (!opt$estimator %in% names(packages)) {
   stop("estimator must be one of: ", paste(names(packages), collapse = ", "))
 }
@@ -116,12 +136,16 @@ opt$max_iter <- as.integer(opt[["max-iter"]])
 covariates <- strsplit(opt$covariates, ",", fixed = TRUE)[[1]]
 formula <- stats::as.formula(paste(opt$outcome, "~", paste(covariates, collapse = " + ")))
 index <- c(opt$unit, opt$time)
-fit_one <- if (package == "xtife") fit_xtife else fit_fect
+fit_one <- list(
+  xtife = fit_xtife, xtife_bc = fit_xtife, fect = fit_fect, fect_mc = fit_fect_mc
+)[[opt$estimator]]
+lambdas <- as.numeric(strsplit(if (is.null(opt$lambda)) "" else opt$lambda, ",")[[1]])
 
 panels <- utils::read.csv(opt$data, stringsAsFactors = FALSE)
 rows <- list()
 for (rep in sort(unique(panels$rep))) {
   sub <- panels[panels$rep == rep, setdiff(names(panels), "rep")]
+  opt$lambda <- lambdas[rep + 1L]
   balanced <- nrow(sub) == length(unique(sub[[opt$unit]])) * length(unique(sub[[opt$time]]))
   message <- ""
   fit <- NULL

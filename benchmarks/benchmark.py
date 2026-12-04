@@ -42,6 +42,7 @@ from report import write_report
 
 import pyife
 from pyife import IFEResults, LinearIFE, PanelData
+from pyife.linear.solver import Sample, nuclear_norm_regression, nuclear_threshold
 
 R_SCRIPT = Path(__file__).resolve().parent / "r" / "fit_linear_ife.R"
 DEFAULT_OUT = Path(__file__).resolve().parent / "output" / "report.md"
@@ -63,11 +64,12 @@ COV_VARIANTS: dict[str, tuple[str, dict[str, Any]]] = {
     "linear_ife_boot": ("bootstrap", {"reps": 99}),
 }
 # R estimator -> package that provides it.
-R_ESTIMATORS = {"xtife": "xtife", "xtife_bc": "xtife", "fect": "fect"}
-ESTIMATORS = (*PYTHON_ESTIMATORS, *COV_VARIANTS, *R_ESTIMATORS)
-# Opt-in: the bootstrap refits 99 times per draw, and the nuclear start
-# matches linear_ife except where it lands in strong_x's local optimum.
-OPT_IN = ("linear_ife_boot", "linear_ife_nn")
+R_ESTIMATORS = {"xtife": "xtife", "xtife_bc": "xtife", "fect": "fect", "fect_mc": "fect"}
+ESTIMATORS = (*PYTHON_ESTIMATORS, "nuclear_norm", *COV_VARIANTS, *R_ESTIMATORS)
+# Opt-in: the bootstrap refits 99 times per draw; the nuclear start matches
+# linear_ife except where it lands in strong_x's local optimum; the raw
+# nuclear norm β, in pyife and fect, is biased by its penalty.
+OPT_IN = ("linear_ife_boot", "linear_ife_nn", "nuclear_norm", "fect_mc")
 DEFAULT_ESTIMATORS = tuple(name for name in ESTIMATORS if name not in OPT_IN)
 RESULT_COLUMNS = [
     "design",
@@ -114,11 +116,11 @@ def applies(name: str, dgp: LinearIFEDGP) -> bool:
 
     The analytic corrections and the R packages take no weights, dropping
     the weights matters only when there are some, and the dynamic
-    correction is for a lagged outcome. Both corrections refuse unit trends
-    and unit slopes, since each unit's control or slope rests on one unit
-    (tested in ``tests/test_linear_bias.py``). The R estimators skip unit
-    slopes: their N slopes are scored through the covariance, which R does
-    not return.
+    correction is for a lagged outcome. The nuclear norm fit ignores
+    weights. Both corrections refuse unit trends and unit slopes, since
+    each unit's control or slope rests on one unit (tested in
+    ``tests/test_linear_bias.py``). The R estimators skip unit slopes: their
+    N slopes are scored through the covariance, which R does not return.
     """
     weighted = dgp.cell_hetero > 0
     per_unit = dgp.trend_group == 1 or dgp.unit_slope_sd > 0
@@ -126,6 +128,8 @@ def applies(name: str, dgp: LinearIFEDGP) -> bool:
         return False
     if name in R_ESTIMATORS:
         return not weighted and not dgp.unit_slope_sd
+    if name == "nuclear_norm":
+        return not weighted
     if name == "linear_ife_unweighted":
         return weighted
     if name == "linear_ife_dyn":
@@ -196,11 +200,42 @@ def _bse(result: IFEResults) -> np.ndarray | None:
     return None if result.cov is None else result.bse.to_numpy()
 
 
+def nuclear_setup(world: SimulatedPanel) -> tuple[Sample, dict[str, bool], float]:
+    """Return the draw as a solver sample, its additive effects, and the default penalty."""
+    panel = world.panel
+    sample = Sample(panel.y, panel.X, panel.cells, panel.shape)
+    dgp = world.dgp
+    effects = {"unit": dgp.additive_unit_fe, "time": dgp.additive_time_fe, "intercept": True}
+    return sample, effects, nuclear_threshold(sample, **effects)
+
+
+def fit_nuclear(world: SimulatedPanel, tol: float, max_iter: int) -> Estimate:
+    """Nuclear norm regression β at the default penalty, without a standard error.
+
+    The time is the fit's, as for ``fect_mc``, which is given the penalty.
+    """
+    sample, effects, threshold = nuclear_setup(world)
+    started = time.perf_counter()
+    fit = nuclear_norm_regression(
+        sample, **effects, threshold=threshold, tol=tol, max_iter=max_iter
+    )
+    return Estimate(
+        beta_hat=fit.beta,
+        converged=fit.converged,
+        n_iter=float(fit.n_iter),
+        seconds=time.perf_counter() - started,
+    )
+
+
 # ----------------------------------------------------------------------
 # R estimators: every draw of a design in one Rscript call
 # ----------------------------------------------------------------------
 def fit_r(name: str, worlds: Sequence[SimulatedPanel], tol: float, max_iter: int) -> list[Estimate]:
-    """Fit all draws of one design with the R estimator ``name``."""
+    """Fit all draws of one design with the R estimator ``name``.
+
+    ``fect_mc`` gets each draw's default nuclear penalty, on fect's scale
+    ``λ = τ / (N T)``.
+    """
     if shutil.which("Rscript") is None:
         return [_failure("Rscript not found")] * len(worlds)
     first = worlds[0]
@@ -229,6 +264,10 @@ def fit_r(name: str, worlds: Sequence[SimulatedPanel], tol: float, max_iter: int
             "--tol", str(tol),
             "--max-iter", str(max_iter),
         ]  # fmt: skip
+        if name == "fect_mc":
+            n, t = first.panel.shape
+            lambdas = [nuclear_setup(world)[2] / (n * t) for world in worlds]
+            command += ["--lambda", ",".join(map(repr, lambdas))]
         completed = subprocess.run(command, capture_output=True, text=True, check=False)
         if completed.returncode != 0 or not out_path.exists():
             lines = [line for line in completed.stderr.splitlines() if line.strip()]
@@ -337,6 +376,8 @@ def run_design(
             fits = [estimate for estimate, _ in base]
         elif name in COV_VARIANTS:
             fits = [cov_variant(fit, name) for fit in base]
+        elif name == "nuclear_norm":
+            fits = [fit_nuclear(world, tol, max_iter) for world in worlds]
         elif name in PYTHON_ESTIMATORS:
             fits = [fit_linear_ife(world, name, tol, max_iter)[0] for world in worlds]
         else:

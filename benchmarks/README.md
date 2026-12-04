@@ -11,6 +11,7 @@ uv run python benchmarks/benchmark.py --suite core --reps 200
 uv run python benchmarks/benchmark.py --design miss20_unit twoway_fe --reps 100
 uv run python benchmarks/benchmark.py --design ar1 --estimators linear_ife,linear_ife_boot
 uv run python benchmarks/benchmark.py --suite solver --estimators linear_ife,linear_ife_nn,xtife
+uv run python benchmarks/benchmark.py --suite solver --estimators linear_ife,nuclear_norm,fect_mc
 uv run python benchmarks/benchmark.py --list          # designs and suites
 ```
 
@@ -121,14 +122,16 @@ per period. Replication `r` uses seed `seed + r` in every design.
 | `linear_ife_unweighted` | `linear_ife` with the panel's weight column dropped; differs from `linear_ife` only on weighted designs |
 | `linear_ife_jk` | `bias_correction="jackknife"` (split panel), `cov_type="HC1"` |
 | `linear_ife_nn` | `linear_ife` with `start="nuclear"`: least squares from the nuclear norm regression `β` (Moon & Weidner 2018). Opt-in: equal to `linear_ife` on every `solver` design but `strong_x`, where it lands in pooled OLS's local optimum |
+| `nuclear_norm` | The raw nuclear norm regression `β` at the default penalty `τ = σ̂(√N + √T)` (Moon & Weidner 2018), no SE. Opt-in: biased by its penalty, a check of the solver against `fect_mc` |
 | `xtife` | `xtife::ife(method="static", bias_corr=FALSE)`, or `ife_unbalanced` with missing cells. Homoskedastic SE |
 | `xtife_bc` | The same with `bias_corr=TRUE` and `se="robust"` |
 | `fect` | `fect::interFE`, point estimate only |
+| `fect_mc` | `fect::fect(method="mc")` at `nuclear_norm`'s penalty, `λ = τ / (N T)`, point estimate only. fect needs a treated cell, so the last row of each draw is marked treated and leaves the fit. Opt-in |
 
 R estimators need `Rscript` and the packages `xtife` and `fect`. If either is
 missing, its rows record the error and the run continues. Covariance variants reuse
 `linear_ife`'s fit. An estimator runs only where it applies: the analytic
-corrections skip weighted designs, `linear_ife_dyn` runs on `dynamic`, and
+corrections and `nuclear_norm` skip weighted designs, `linear_ife_dyn` runs on `dynamic`, and
 `linear_ife_unweighted` on weighted designs. Both corrections skip unit trends
 and unit slopes, which they refuse, and the R estimators skip unit slopes. The report leaves
 the covariance variants out of the bias and RMSE tables, since they share
@@ -151,7 +154,11 @@ the covariance variants out of the bias and RMSE tables, since they share
   `force = "none"`, while `linear_ife` and `fect` keep it (see the
   `fect vs xtife` column). `linear_ife_bc` and `xtife_bc` are expected to
   differ: pyife builds the bias from Bai's `Z = M_Λ X M_F`, xtife from
-  `M_F X` only.
+  `M_F X` only. `nuclear_norm` and `fect_mc` agree to about 1e-4, from
+  fect's one treated cell, except on `level` and `level_miss20` (no additive
+  effects, `Γ` with a mean): fect sets the grand mean to `mean(Y - Xβ)`,
+  while `nuclear_norm` fits it jointly with `Γ` and reaches a lower penalized
+  objective. On `unit_trends` and `group_trends` fect stops at `max_iter`.
 - **Time**: median per fit, in milliseconds. R times exclude R startup and
   have 1 ms resolution.
 

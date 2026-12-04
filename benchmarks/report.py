@@ -25,7 +25,12 @@ import pandas as pd
 
 Z95 = 1.959964
 # pyife estimator and the R estimator it is compared with on the same draws.
-PAIRS = (("linear_ife", "xtife"), ("linear_ife", "fect"), ("linear_ife_bc", "xtife_bc"))
+PAIRS = (
+    ("linear_ife", "xtife"),
+    ("linear_ife", "fect"),
+    ("linear_ife_bc", "xtife_bc"),
+    ("nuclear_norm", "fect_mc"),
+)
 SAME_RMSE = 0.05  # RMSE within 5% of the reference is a tie
 # Faster only when this many times quicker and at least SAME_MS apart; R
 # times have 1 ms resolution.
@@ -56,9 +61,11 @@ DISPLAY_ORDER = (
     "linear_ife_dyn",
     "linear_ife_unweighted",
     "linear_ife_nn",
+    "nuclear_norm",
     "xtife",
     "xtife_bc",
     "fect",
+    "fect_mc",
 )
 
 

@@ -14,10 +14,21 @@ import pytest
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
 
-from benchmark import DEFAULT_ESTIMATORS, Estimate, applies, result_rows, run, run_tasks
+from benchmark import (
+    DEFAULT_ESTIMATORS,
+    Estimate,
+    applies,
+    fit_r,
+    nuclear_setup,
+    result_rows,
+    run,
+    run_tasks,
+)
 from designs import DESIGNS, SUITES, Design
 from dgp import LinearIFEDGP, _observed_mask
 from report import head_to_head, markdown_table, problems, summarize
+
+from pyife.linear.solver import Sample, nuclear_norm_regression
 
 
 def test_dgp_matches_the_linear_ife_equation() -> None:
@@ -337,9 +348,10 @@ def test_estimators_run_only_where_they_apply() -> None:
     )
     assert applies("linear_ife_dyn", dynamic) and not applies("linear_ife_dyn", plain)
     assert applies("xtife", plain) and not applies("xtife", weighted)
+    assert applies("nuclear_norm", plain) and not applies("nuclear_norm", weighted)
     slopes = _small("d", unit_slope_sd=0.5, additive_unit_fe=True)
     assert applies("linear_ife", slopes) and applies("linear_ife_cluster", slopes)
-    for name in ("linear_ife_bc", "linear_ife_jk", "xtife", "fect"):
+    for name in ("linear_ife_bc", "linear_ife_jk", "xtife", "fect", "fect_mc"):
         assert not applies(name, slopes)
 
 
@@ -402,6 +414,24 @@ def test_r_batch_matches_linear_ife(tmp_path: Path) -> None:
     assert corrected["beta_hat"].notna().all()
     assert corrected["se"].notna().all()
     assert not np.allclose(wide["xtife_bc"], wide["xtife"])
+
+
+@pytest.mark.skipif(shutil.which("Rscript") is None, reason="Rscript not installed")
+def test_fect_matrix_completion_matches_nuclear_norm() -> None:
+    """fect at our penalty gives our β, once its treated last row is dropped."""
+    dgp = _small("small_mc", missing_rate=0.2, additive_unit_fe=True)
+    worlds = [dgp.simulate(seed) for seed in (0, 1)]
+    fits = fit_r("fect_mc", worlds, tol=1e-10, max_iter=10_000)
+    if "not installed" in fits[0].message:
+        pytest.skip("fect not installed")
+    for world, fit in zip(worlds, fits, strict=True):
+        sample, effects, threshold = nuclear_setup(world)
+        kept = slice(0, -1)
+        sample = Sample(sample.y[kept], sample.X[kept], sample.cells[kept], sample.shape)
+        ours = nuclear_norm_regression(
+            sample, **effects, threshold=threshold, tol=1e-10, max_iter=10_000
+        )
+        np.testing.assert_allclose(fit.beta_hat, ours.beta, atol=1e-5)
 
 
 def test_cell_hetero_writes_precision_weights() -> None:
