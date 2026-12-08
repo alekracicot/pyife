@@ -32,11 +32,12 @@ in `extras.py`; 0 skips them.
 
 | Suite | Designs |
 |-------|---------|
-| `standard` | Default. One design per thing that can go wrong: 16 designs |
+| `standard` | Default. One design per thing that can go wrong: 18 designs |
 | `smoke` | `baseline`, `twoway_fe`, `miss20_twoway` |
 | `core` | The 16 point-estimate designs, `baseline` to `miss20_twoway` |
 | `inference` | `baseline` and the nine designs for bias corrections and standard errors |
 | `features` | `baseline`, weights, dynamic panel, missing not at random |
+| `solver` | `baseline`, `strong_x`, a weak factor, a wrong `R`, four factors, a slope per unit |
 | `all` | Everything |
 
 ## Large panels
@@ -84,7 +85,7 @@ goes to every estimator (`force` in R).
 `x_loading` makes the regressor correlate with the factors, so ignoring the
 factors biases `beta`.
 
-The other knobs default to 0, draw no extra random numbers, and leave the
+The other knobs default to 0 or None, draw no extra random numbers, and leave the
 `core` draws unchanged. They target inference, following Bai (2009, §7; his §11
 simulation uses `X_it = c lambda_i' f_t + iota' lambda_i + iota' f_t + eta_it`):
 
@@ -97,6 +98,9 @@ simulation uses `X_it = c lambda_i' f_t + iota' lambda_i + iota' f_t + eta_it`):
 | `lag_y` | `Y` depends on its own lag, which becomes the regressor `ylag`; the first period is dropped: Nickell-type `O(1/T)` bias |
 | `missing_on_shock` | Cells with bad shocks drop out more often: missing not at random, so every estimator is biased |
 | `trend_group` + `x_trend_loading` | Groups of this size get their own linear and quadratic trends, in `Y` and as controls in `X`; `X` trends with them. Size 1 is unit trends, which both corrections refuse |
+| `factor_strength` | Scales the last factor's loadings; at 0.3 that factor is near the noise level. None: full strength |
+| `fit_r` | Every estimator, pyife and R, fits this many factors instead of the true `R`. None: the true `R` |
+| `unit_slope_sd` | The slope on `x1` differs by unit, `beta_i = beta_1 + unit_slope_sd · N(0, 1)`, from the stream `default_rng([seed, 2])`; the panel carries `x1_0 .. x1_{N-1}`, `x1` times each unit's indicator, instead of `x1`. Both corrections refuse |
 
 The variance rises with the loading itself: a symmetric function of
 `lambda_i`, such as `lambda_i^2`, would leave `B` at zero.
@@ -123,7 +127,8 @@ R estimators need `Rscript` and the packages `xtife` and `fect`. If either is
 missing, its rows record the error and the run continues. Covariance variants reuse
 `linear_ife`'s fit. An estimator runs only where it applies: the analytic
 corrections skip weighted designs, `linear_ife_dyn` runs on `dynamic`, and
-`linear_ife_unweighted` on weighted designs. The report leaves
+`linear_ife_unweighted` on weighted designs. Both corrections skip unit trends
+and unit slopes, which they refuse, and the R estimators skip unit slopes. The report leaves
 the covariance variants out of the bias and RMSE tables, since they share
 `β̂` with `linear_ife`.
 
@@ -134,6 +139,9 @@ the covariance variants out of the bias and RMSE tables, since they share
   `beta_hat ± 1.96 SE`. Should be 0.95.
 - **SE / SD**: mean reported SE divided by the sampling SD of `beta_hat`.
   Should be 1; below 1 means the SEs are too small.
+- **Unit slopes**: the N slopes on `x1` are scored as two rows. `x1_mean` is
+  their average, with SE `sqrt(a'Va)` for `a = 1/N`. `x1_unit` pools every
+  unit's slope, so its Monte Carlo bands count `N × reps` values and are tight.
 - **Agreement**: largest `|beta_hat - beta_hat_ref|` across replications,
   as a share of the reference's sampling SD. Near zero means the two found
   the same estimate. On `miss20` and `miss40` (missing cells, no additive

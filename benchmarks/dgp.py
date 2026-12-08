@@ -60,8 +60,21 @@ Four knobs target the newer features:
   correlated, as a staggered reform is with state trends. Size 1 gives unit
   trends. The trends come from a separate stream, ``default_rng([seed, 1])``.
 
-Every knob defaults to zero, adds no random draws, and leaves the default
-draw unchanged.
+Three knobs target the solver, where the factor structure is hard to find:
+
+- ``factor_strength``: scales the loadings of the last factor, so at 0.3
+  that factor is weak beside the noise. None leaves every factor at full
+  strength.
+- ``fit_r``: the number of factors the estimators fit, when it differs from
+  the true ``r``. None fits ``r``.
+- ``unit_slope_sd``: the slope on ``x1`` differs by unit,
+  ``beta_i = beta_1 + unit_slope_sd · N(0, 1)``, drawn from a separate
+  stream, ``default_rng([seed, 2])``. The panel carries ``x1_0 .. x1_{N-1}``,
+  ``x1`` times the indicator of each unit, in place of ``x1``, as a price
+  elasticity per market is fitted.
+
+Every knob defaults to zero or None, adds no random draws, and leaves the
+default draw unchanged.
 """
 
 from __future__ import annotations
@@ -139,6 +152,9 @@ class LinearIFEDGP:
     missing_on_shock: float = 0.0
     trend_group: int = 0
     x_trend_loading: float = 0.0
+    factor_strength: float | None = None
+    fit_r: int | None = None
+    unit_slope_sd: float = 0.0
     additive_unit_fe: bool = False
     additive_time_fe: bool = False
     missing_rate: float = 0.0
@@ -167,6 +183,17 @@ class LinearIFEDGP:
             raise ValueError("trend_group must divide n and needs unit and time effects")
         if self.r == 0 and (self.hetero_unit or self.hetero_time):
             raise ValueError("hetero_unit and hetero_time scale by the first factor; need r >= 1")
+        if self.r == 0 and self.factor_strength is not None:
+            raise ValueError("factor_strength scales the last factor; need r >= 1")
+        if self.fit_r is not None and self.fit_r < 0:
+            raise ValueError("fit_r must be >= 0")
+        if self.unit_slope_sd and self.lag_y:
+            raise ValueError("unit_slope_sd needs x1 as the first regressor; drop lag_y")
+
+    @property
+    def n_factors(self) -> int:
+        """Number of factors the estimators fit: ``fit_r``, or the true ``r``."""
+        return self.r if self.fit_r is None else self.fit_r
 
     def simulate(self, seed: int) -> SimulatedPanel:
         """Draw one panel and the quantities that generated it."""
@@ -176,6 +203,8 @@ class LinearIFEDGP:
 
         loadings = rng.normal(size=(self.n, self.r)) + self.factor_mean
         factors = rng.normal(size=(self.t, self.r)) + self.factor_mean
+        if self.factor_strength is not None:
+            loadings[:, -1] *= self.factor_strength
         interactive = loadings @ factors.T
 
         unit_fe = rng.normal(size=self.n) if self.additive_unit_fe else np.zeros(self.n)
@@ -199,6 +228,7 @@ class LinearIFEDGP:
         )
         trend, controls = self._group_trends(seed)
         covariates = covariates + self.x_trend_loading * trend[:, :, None]
+        shifts = self._slope_shifts(seed)
         weights = None
         if self.cell_hetero:
             cell_scale = np.exp(self.cell_hetero * rng.normal(size=(self.n, self.t)) / 2)
@@ -210,10 +240,16 @@ class LinearIFEDGP:
             + time_fe[None, :]
             + interactive
             + trend
+            + shifts[:, None] * covariates[:, :, 0]
             + epsilon
         )
 
         covariate_names = tuple(f"x{j}" for j in range(1, k + 1))
+        if self.unit_slope_sd:
+            per_unit = covariates[:, :, :1] * np.eye(self.n)[:, None, :]
+            covariates = np.concatenate([per_unit, covariates[:, :, 1:]], axis=2)
+            covariate_names = (*(f"x1_{i}" for i in range(self.n)), *covariate_names[1:])
+            beta = np.r_[beta[0] + shifts, beta[1:]]
         if self.lag_y:
             outcome = _accumulate(outcome, self.lag_y)
             lagged = np.concatenate([np.zeros((self.n, 1)), outcome[:, :-1]], axis=1)
@@ -262,6 +298,12 @@ class LinearIFEDGP:
             seed=seed,
         )
 
+    def _slope_shifts(self, seed: int) -> np.ndarray:
+        """Each unit's ``beta_i - beta_1`` on ``x1``, or zeros without unit slopes."""
+        if not self.unit_slope_sd:
+            return np.zeros(self.n)
+        return self.unit_slope_sd * np.random.default_rng([seed, 2]).normal(size=self.n)
+
     def _group_trends(self, seed: int) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         """Each group's trend on the grid, and the control columns, or zeros and none."""
         if not self.trend_group:
@@ -303,7 +345,8 @@ class SimulatedPanel:
     def covariate_names(self) -> tuple[str, ...]:
         """Scored covariates: ``ylag`` first with a lagged outcome, then ``x1 .. xK``.
 
-        The panel's own list adds the trend controls after these.
+        With unit slopes, ``x1_0 .. x1_{N-1}`` stand in for ``x1``. The panel's
+        own list adds the trend controls after these.
         """
         return tuple(self.panel.spec.covariates)[: self.beta.size]
 

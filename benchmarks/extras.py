@@ -95,7 +95,7 @@ STUDIES = (
 def _model(world: SimulatedPanel, max_iter: int) -> LinearIFE:
     dgp = world.dgp
     return LinearIFE(
-        n_factors=dgp.r,
+        n_factors=dgp.n_factors,
         additive_unit_fe=dgp.additive_unit_fe,
         additive_time_fe=dgp.additive_time_fe,
         cov_type=None,

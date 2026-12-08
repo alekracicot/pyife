@@ -42,6 +42,9 @@ KNOBS = (
     "factor_mean",
     "lag_y",
     "missing_on_shock",
+    "factor_strength",
+    "fit_r",
+    "unit_slope_sd",
 )
 DISPLAY_ORDER = (
     "linear_ife",

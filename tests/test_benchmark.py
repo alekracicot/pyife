@@ -14,7 +14,7 @@ import pytest
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
 
-from benchmark import DEFAULT_ESTIMATORS, applies, run, run_tasks
+from benchmark import DEFAULT_ESTIMATORS, Estimate, applies, result_rows, run, run_tasks
 from designs import DESIGNS, SUITES, Design
 from dgp import LinearIFEDGP, _observed_mask
 from report import head_to_head, markdown_table, problems, summarize
@@ -169,11 +169,62 @@ def test_ar1_noise_has_the_lag_one_autocorrelation_and_unit_variance() -> None:
         assert np.var(series) == pytest.approx(1.0, abs=0.05)
 
 
+def test_factor_strength_scales_the_last_loadings() -> None:
+    plain = LinearIFEDGP(n=6, t=5, r=2, beta=(1.0,))
+    weak = LinearIFEDGP(n=6, t=5, r=2, beta=(1.0,), factor_strength=0.3)
+    base, world = plain.simulate(3), weak.simulate(3)
+    np.testing.assert_array_equal(world.loadings[:, 0], base.loadings[:, 0])
+    np.testing.assert_allclose(world.loadings[:, 1], 0.3 * base.loadings[:, 1])
+    np.testing.assert_array_equal(world.epsilon, base.epsilon)
+
+
+def test_fit_r_sets_the_fitted_rank_only() -> None:
+    assert LinearIFEDGP(n=4, t=4, r=1, beta=(1.0,)).n_factors == 1
+    over = LinearIFEDGP(n=4, t=4, r=1, beta=(1.0,), fit_r=2)
+    assert over.n_factors == 2
+    assert over.simulate(0).loadings.shape == (4, 1)
+
+
+def test_unit_slopes_enter_as_per_unit_columns() -> None:
+    dgp = LinearIFEDGP(n=5, t=4, r=1, beta=(1.0, 2.0), unit_slope_sd=0.5, additive_unit_fe=True)
+    world = dgp.simulate(6)
+    assert world.covariate_names == ("x1_0", "x1_1", "x1_2", "x1_3", "x1_4", "x2")
+    x = world.panel.to_dense(world.panel.X)
+    # Column x1_i is x1 in unit i and zero elsewhere.
+    np.testing.assert_array_equal(np.count_nonzero(x[:, :, :5], axis=1), 4 * np.eye(5))
+    expected = (
+        np.einsum("ntk,k->nt", x, world.beta)
+        + world.unit_fe[:, None]
+        + world.loadings @ world.factors.T
+        + world.epsilon
+    )
+    np.testing.assert_allclose(world.panel.to_dense(world.panel.y), expected)
+    assert world.beta[5] == 2.0
+    assert np.std(world.beta[:5]) > 0
+
+
+def test_unit_slopes_are_scored_by_their_mean_and_pooled() -> None:
+    world = _small("slopes", n=4, t=6, unit_slope_sd=0.5, additive_unit_fe=True).simulate(0)
+    cov = np.diag([1.0, 2.0, 3.0, 4.0])
+    fit = Estimate(beta_hat=world.beta + 0.1, se=np.sqrt(np.diag(cov)), cov=cov, converged=True)
+    rows = pd.DataFrame(result_rows(world, 0, "linear_ife", fit))
+    assert rows["coef"].tolist() == ["x1_mean"] + ["x1_unit"] * 4
+    mean = rows.iloc[0]
+    assert mean["beta_true"] == pytest.approx(world.beta.mean())
+    assert mean["beta_hat"] == pytest.approx(world.beta.mean() + 0.1)
+    assert mean["se"] == pytest.approx(np.sqrt(10.0) / 4)  # sqrt(a'Va), a = 1/4
+    np.testing.assert_allclose(rows["se"].iloc[1:], [1.0, np.sqrt(2), np.sqrt(3), 2.0])
+
+
 def test_knobs_are_checked() -> None:
     with pytest.raises(ValueError, match="ar1"):
         LinearIFEDGP(n=4, t=4, r=1, beta=(1.0,), ar1=1.0)
     with pytest.raises(ValueError, match="r >= 1"):
         LinearIFEDGP(n=4, t=4, r=0, beta=(1.0,), hetero_unit=1.0)
+    with pytest.raises(ValueError, match="r >= 1"):
+        LinearIFEDGP(n=4, t=4, r=0, beta=(1.0,), factor_strength=0.5)
+    with pytest.raises(ValueError, match="lag_y"):
+        LinearIFEDGP(n=4, t=4, r=1, beta=(1.0,), unit_slope_sd=0.5, lag_y=0.5)
 
 
 def test_same_seed_repeats_the_draw() -> None:
@@ -188,9 +239,10 @@ def test_suites_name_known_designs() -> None:
     for members in SUITES.values():
         assert set(members) <= set(DESIGNS)
     assert len(SUITES["core"]) == 16
-    assert len(SUITES["standard"]) == 16
+    assert len(SUITES["standard"]) == 18
     assert SUITES["all"] == tuple(DESIGNS)
-    assert set(SUITES["core"]) | set(SUITES["inference"]) | set(SUITES["features"]) == set(DESIGNS)
+    groups = ("core", "inference", "features", "solver")
+    assert set().union(*(SUITES[name] for name in groups)) == set(DESIGNS)
     assert {"baseline", "hetero_unit", "hetero_time", "ar1"} <= set(SUITES["inference"])
     assert "linear_ife_boot" not in DEFAULT_ESTIMATORS
     for name, design in DESIGNS.items():
@@ -285,6 +337,10 @@ def test_estimators_run_only_where_they_apply() -> None:
     )
     assert applies("linear_ife_dyn", dynamic) and not applies("linear_ife_dyn", plain)
     assert applies("xtife", plain) and not applies("xtife", weighted)
+    slopes = _small("d", unit_slope_sd=0.5, additive_unit_fe=True)
+    assert applies("linear_ife", slopes) and applies("linear_ife_cluster", slopes)
+    for name in ("linear_ife_bc", "linear_ife_jk", "xtife", "fect"):
+        assert not applies(name, slopes)
 
 
 def test_tasks_run_in_parallel_and_keep_their_order() -> None:
